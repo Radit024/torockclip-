@@ -1,95 +1,192 @@
-# Torockclip (Autoclip Workflow & Publisher Desk)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg" />
+    <img alt="Torockclip: Autoclip Workflow &amp; Publisher Desk" src="docs/assets/banner-light.svg" width="100%" />
+  </picture>
+</p>
 
-Pipeline otomatisasi pemotongan video dan live stream YouTube menjadi klip vertikal 9:16 dengan akselerasi GPU lokal, dilengkapi dashboard web **Autoclip Desk** untuk mengelola antrean klip dan mengirim atau menjadwalkan unggahan ke **TikTok**, **Instagram Reels**, serta **YouTube Shorts** melalui aggregator API (**WoopSocial** dan **Upload-Post**).
+<p align="center">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" />
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-20232A?style=flat-square&logo=react&logoColor=61DAFB" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white" />
+  <img alt="FFmpeg NVENC" src="https://img.shields.io/badge/FFmpeg-NVENC_GPU-007808?style=flat-square&logo=ffmpeg&logoColor=white" />
+  <img alt="Remotion" src="https://img.shields.io/badge/Remotion-Meme_%26_Cover-0B84F3?style=flat-square" />
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-VPS_Ready-2496ED?style=flat-square&logo=docker&logoColor=white" />
+</p>
+
+<p align="center">
+  <a href="#tampilan-antarmuka">Tampilan Antarmuka</a> ·
+  <a href="#arsitektur-hybrid">Arsitektur Hybrid</a> ·
+  <a href="#alur-pemotongan--publish">Alur Clipping</a> ·
+  <a href="#menjalankan-lokal">Jalankan Lokal</a> ·
+  <a href="#deploy-vps--vercel">Deploy VPS + Vercel</a>
+</p>
+
+---
+
+**Torockclip** menggabungkan pipeline pemotongan klip vertikal 9:16 berbasis GPU lokal (`yt-dlp`, `faster-whisper` CUDA, FFmpeg NVENC, dan Remotion) dengan dashboard web **Autoclip Desk** untuk mengelola antrean video/live YouTube serta mengirim atau menjadwalkan unggahan ke **TikTok**, **Instagram Reels**, dan **YouTube Shorts** lewat aggregator API (**WoopSocial** dan **Upload-Post**).
+
+> [!TIP]
+> Arsitektur ini dirancang hemat biaya: **Frontend** berjalan gratis di **Vercel**, **Backend + Database** berjalan 24/7 di **VPS ringan tanpa GPU**, sementara pekerjaan berat (unduh YouTube, transkripsi CUDA, dan render NVENC/Remotion) tetap dikerjakan oleh **GPU laptop lokal Anda**.
+
+---
+
+## Tampilan Antarmuka
+
+### Desktop: Studio Upload Klip (Mode Terang)
+Tampilan kerja dua kolom dengan sidebar tetap, pratinjau video 9:16 + cover, pemilahan kategori status upload (`Semua`, `Belum`, `Sudah`), kategori otomatis per channel, serta pemeriksa **Antislop Copywriting** secara real-time.
+
+<p align="center">
+  <img src="docs/assets/desktop-upload-light.png" alt="Autoclip Desk Desktop: Upload Klip" width="100%" />
+</p>
+
+### Responsif Mobile: Mode Gelap & Mode Terang
+Seluruh halaman mendukung navigasi bawah 5 tab (`Upload`, `Antrean`, `Riwayat`, `Akun`, `Setelan`) tanpa overflow horizontal sehingga tetap nyaman dioperasikan dari ponsel.
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/assets/mobile-upload-dark.png" alt="Mobile Upload Klip Dark Mode" width="210" />
+      <br />
+      <sub><strong>Upload Klip (Gelap)</strong><br />Filter status &amp; kategori channel</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/mobile-queue-dark.png" alt="Mobile Antrean Klip Dark Mode" width="210" />
+      <br />
+      <sub><strong>Antrean Klip (Gelap)</strong><br />Kirim link YouTube ke laptop GPU</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/mobile-accounts-dark.png" alt="Mobile Akun Terhubung Dark Mode" width="210" />
+      <br />
+      <sub><strong>Akun Terhubung (Gelap)</strong><br />WoopSocial &amp; Upload-Post</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/mobile-settings-light.png" alt="Mobile Pengaturan Light Mode" width="210" />
+      <br />
+      <sub><strong>Pengaturan (Terang)</strong><br />Tema, bawaan hashtag &amp; privasi</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Arsitektur Hybrid
+
+```mermaid
+flowchart LR
+    U["Browser / HP"] -->|"HTTPS"| V["Frontend React + Vite<br/>(Vercel)"]
+    V -->|"REST API + Streaming Media<br/>(VITE_API_URL + CORS)"| B["Backend FastAPI + SQLite<br/>(VPS Docker + Caddy HTTPS)"]
+
+    subgraph Laptop["Laptop Lokal (GPU NVIDIA)"]
+      W["local_worker.py<br/>(Koneksi Outbound + WORKER_TOKEN)"]
+      P["autoclip.py / remotion_render.py<br/>(yt-dlp + CUDA Whisper + NVENC)"]
+      W --> P
+    end
+
+    W -->|"Heartbeat, Claim Antrean,<br/>Upload Klip + Cover + Caption"| B
+    B -->|"Embed Cover 0,16 dtk (FFmpeg)<br/>+ Publish / Jadwal"| A["WoopSocial / Upload-Post"]
+    A --> TT["TikTok"]
+    A --> IG["Instagram Reels"]
+    A --> YT["YouTube Shorts"]
+```
+
+## Alur Pemotongan & Publish
+
+```mermaid
+flowchart TD
+    S["Input Link Video / Live YouTube"] --> Q{"Pilih Gaya Edit Klip"}
+    Q -->|"Dengan Meme &amp; Efek"| R1["Remotion Studio<br/>(Popup Meme, Zoom, SFX, Cover PNG)"]
+    Q -->|"Tanpa Meme (Bersih)"| R2["FFmpeg NVENC<br/>(Potong Cepat + Subtitle Rapi)"]
+
+    R1 --> M["Deteksi Channel Otomatis<br/>+ Kategori Belum / Sudah Upload"]
+    R2 --> M
+
+    M --> C["Audit &amp; Rapikan Caption<br/>(Standar Antislop Copywriting)"]
+    C --> V["Sematkan Cover di Frame 0<br/>(0,16 dtk agar tampil di grid profil)"]
+    V --> P["Publish Sekarang / Jadwalkan<br/>(1 Akun atau Multi-Akun)"]
+```
+
+---
+
+## Fitur Utama
+
+| Modul | Kemampuan Inti |
+|---|---|
+| **Upload Klip** | Membaca klip `.mp4`, cover `.cover.png`, nama channel (`source.json`), dan caption (`captions.md`) dari proyek lokal maupun unggahan worker. Dilengkapi filter `Semua` / `Belum` / `Sudah`, filter kategori per channel, dan tombol *Tandai Sudah Upload*. |
+| **Cover Otomatis (`0,16 dtk`)** | Karena API WoopSocial dan TikTok mengambil sampul dari frame pertama (`0 ms`) video, backend otomatis menyisipkan file `.cover.png` selama `0,16 detik` di awal salinan sementara `.mp4` sebelum dikirim tanpa mengubah file asli. |
+| **Antislop Copywriting** | Pemeriksa caption real-time untuk mendeteksi em dash, klise AI, ALL CAPS beruntun, dan spam hashtag, lengkap dengan tombol *Rapikan Caption* dan *Draft Antislop*. Aturan yang sama juga aktif pada `local_worker.py` dan skill autoclip. |
+| **Antrean Klip YouTube** | Tempel link video/VOD (dengan rentang waktu opsional) atau live stream di website, pilih gaya **Dengan Meme & Efek** atau **Tanpa Meme**, lalu pantau status koneksi dan progres render laptop secara langsung. |
+| **Multi-Akun & Riwayat** | Mulai dari 1 profil gratis (WoopSocial free plan: 1 TikTok + 1 Instagram) atau tambahkan banyak profil sekaligus. Memantau status pengiriman per platform dan menyediakan tombol coba ulang untuk platform yang gagal. |
+
+---
 
 ## Struktur Repository
 
-| Path | Peran |
-|---|---|
-| `autoclip.py` | CLI utama untuk unduh YouTube/Live (`yt-dlp`), transkripsi GPU (`faster-whisper`), deteksi puncak suara/live chat, dan render cepat 9:16 via FFmpeg NVENC. |
-| `remotion_render.py` & `remotion-studio/` | Pipeline render bergaya edit dengan meme, efek zoom/shake, subtitle dinamis, BGM, dan generator cover PNG otomatis berbasis Remotion. |
-| `publisher-web/backend/` | API server FastAPI + SQLite untuk manajemen akun aggregator, pelacakan status upload, penyematan cover frame pembuka (`0,16 dtk`), antrean klip YouTube, dan endpoint worker laptop. |
-| `publisher-web/frontend/` | Antarmuka web React + TypeScript (Vite) dengan Mode Terang dan Mode Gelap, filter kategori channel dan status upload, serta pemeriksa caption Antislop Copywriting. |
-| `publisher-web/local_worker.py` | Worker Python di laptop lokal yang terhubung keluar (*outbound*) ke backend VPS untuk mengambil antrean YouTube, memproses dengan GPU lokal, lalu mengunggah klip hasil render balik ke VPS. |
-| `references/` | Panduan gaya visual (`style-guide.md`) dan preset edit (`style-presets.json`). |
-| `.agents/skills/antigravity-autoclip/` | Instruksi workflow otomatis untuk agen AI (termasuk konfirmasi awal gaya dengan/tanpa meme dan aturan Antislop Copywriting). |
-
-## Alur Kerja Hybrid (VPS + Vercel + Laptop GPU)
-
 ```text
-[Browser / HP]
-      |
-      v
-[Frontend di Vercel]  --->  [Backend FastAPI + SQLite di VPS (24/7)]
-                                   ^                     |
-             (ambil antrean &      |                     v
-              unggah hasil klip)   |          [WoopSocial / Upload-Post]
-                                   |                     |
-                         [Laptop Lokal + GPU]            v
-                    (yt-dlp, CUDA Whisper,      [TikTok & Instagram Reels]
-                     NVENC / Remotion render)
+torockclip-/
+├── autoclip.py                       # CLI: download, transcribe CUDA, scan-chat, cut NVENC
+├── remotion_render.py                # Bridge render Remotion + generator cover PNG
+├── remotion-studio/                  # Komposisi React Remotion (subtitle, meme overlay, thumbnail)
+├── references/                       # Panduan gaya visual & preset edit lokal
+├── docs/assets/                      # Banner SVG adaptif & tangkapan layar antarmuka
+├── .agents/skills/antigravity-autoclip/
+│   └── SKILL.md                      # Workflow agen (konfirmasi gaya meme + antislop copywriting)
+└── publisher-web/
+    ├── backend/                      # FastAPI, SQLite, WoopSocial/Upload-Post, cover prep, antislop copy
+    ├── frontend/                     # React 19 + TypeScript + Vite + Masterbook Design System
+    ├── local_worker.py               # Worker GPU lokal + mode sync folder ke VPS
+    ├── Dockerfile                    # Single-container (Frontend + Backend)
+    ├── Dockerfile.backend            # Backend ringan khusus VPS (saat Frontend di Vercel)
+    ├── Caddyfile.example             # Contoh reverse proxy HTTPS otomatis di VPS
+    ├── start.ps1                     # Launcher dashboard lokal Windows
+    └── start-worker.ps1              # Launcher Local GPU Worker Windows
 ```
 
-Pembagian ini menjaga biaya tetap rendah: VPS murah tanpa GPU cukup menjalankan backend 24/7, sementara unduh YouTube (IP rumahan) dan render berat tetap memakai GPU di laptop lokal Anda.
+---
 
-## Prasyarat Lokal
+## Menjalankan Lokal
 
-* Windows 10/11 (atau Linux/macOS) dengan Python 3.12 dan Node.js 20+.
-* FFmpeg dan `ffprobe` tersedia di `PATH`.
-* GPU NVIDIA (CUDA + NVENC) disarankan untuk transkripsi `faster-whisper` dan render cepat; jika tidak tersedia, sistem otomatis jatuh kembali ke CPU (`libx264`).
+### 1. Pipeline CLI Autoclip
+```powershell
+# Unduh video atau live YouTube
+python autoclip.py download "https://www.youtube.com/watch?v=VIDEO_ID" --out projects/demo
 
-## 1. Pipeline CLI Autoclip (Di Laptop Lokal)
+# Transkripsi per kata dengan GPU CUDA
+python autoclip.py transcribe projects/demo/source.mp4 --out projects/demo/work --model large-v3-turbo
 
-1. Unduh video atau rekam live stream YouTube:
-   ```powershell
-   python autoclip.py download "https://www.youtube.com/watch?v=VIDEO_ID" --out projects/demo
-   ```
-   Untuk live stream aktif, tambahkan `--live-from-start --live-duration 600`. Untuk VOD panjang, tambahkan `--start 00:10:00 --end 00:30:00`.
+# Render cepat tanpa meme (FFmpeg NVENC)
+python autoclip.py cut projects/demo/clips.json --transcript projects/demo/work/transcript.json --out projects/demo/clips
 
-2. Transkripsi audio per kata dengan GPU:
-   ```powershell
-   python autoclip.py transcribe projects/demo/source.mp4 --out projects/demo/work --model large-v3-turbo --language auto
-   ```
+# Atau render dengan meme, efek, dan cover PNG (Remotion)
+python remotion_render.py projects/demo/clips.json --transcript projects/demo/work/transcript.json --out projects/demo/clips-remotion
+```
 
-3. Render klip:
-   * **Tanpa Meme (cepat via FFmpeg NVENC):**
-     ```powershell
-     python autoclip.py cut projects/demo/clips.json --transcript projects/demo/work/transcript.json --out projects/demo/clips
-     ```
-   * **Dengan Meme, Efek & Cover PNG (via Remotion):**
-     ```powershell
-     python remotion_render.py projects/demo/clips.json --transcript projects/demo/work/transcript.json --out projects/demo/clips-remotion
-     ```
+### 2. Dashboard Web Lokal (`http://127.0.0.1:8787`)
+```powershell
+pip install -r publisher-web/requirements.txt
 
-## 2. Menjalankan Dashboard Web Lokal (`publisher-web`)
+cd publisher-web/frontend
+npm install
+npm run build
 
-1. Instal dependensi backend dan build frontend:
-   ```powershell
-   pip install -r publisher-web/requirements.txt
+cd ..
+.\start.ps1
+```
 
-   cd publisher-web/frontend
-   npm install
-   npm run build
-   ```
+---
 
-2. Jalankan server lokal:
-   ```powershell
-   cd ..\
-   .\start.ps1
-   ```
-   Dashboard tersedia di `http://127.0.0.1:8787`.
+## Deploy VPS + Vercel
 
-### Ringkasan Fitur Dashboard
-* **Upload Klip:** otomatis memindai klip `.mp4`, cover `.cover.png`, nama channel dari `source.json`, serta caption dari `captions.md` di folder `projects/`. Tersedia filter status (`Semua`, `Belum`, `Sudah`), filter kategori per channel, tombol *Tandai Sudah Upload*, penyematan cover otomatis ke frame pembuka (`0,16 dtk`) agar tampil di grid TikTok dan Instagram, serta pemeriksa/perapi caption sesuai standar Antislop Copywriting.
-* **Antrean Klip:** masukkan link video/live YouTube langsung dari browser, pilih gaya edit (*Dengan Meme & Efek* atau *Tanpa Meme*), pantau status online worker laptop dan progres pemrosesan.
-* **Riwayat & Jadwal:** memantau status pengiriman per platform (`Diproses`, `Terjadwal`, `Terkirim`, `Gagal`), membuka tautan postingan, dan mengirim ulang platform yang gagal.
-* **Akun Terhubung:** mendukung 1 akun (misalnya paket gratis 2 akun di WoopSocial untuk 1 TikTok + 1 Instagram) maupun multi-akun untuk banyak profil/brand.
+> [!IMPORTANT]
+> Saat frontend berada di Vercel (`https://...vercel.app`), backend VPS **wajib memakai HTTPS** dan `COOKIE_SECURE=true` agar browser tidak memblokir request atau cookie sesi login lintas domain.
 
-## 3. Deploy Terpisah: Backend di VPS + Frontend di Vercel
+<details>
+<summary><strong>1. Deploy Backend di VPS (Docker + Caddy HTTPS)</strong></summary>
 
-### A. Backend FastAPI di VPS
-1. Arahkan DNS **A Record** subdomain Anda (contoh `api.domainkamu.com`) ke IP VPS.
-2. Clone repository di VPS lalu jalankan container menggunakan `Dockerfile.backend`:
+1. Arahkan DNS **A Record** subdomain (misal `api.domainkamu.com`) ke IP VPS Anda.
+2. Clone repository dan jalankan container backend dengan `Dockerfile.backend`:
    ```bash
    git clone https://github.com/Radit024/torockclip-.git
    cd torockclip-/publisher-web
@@ -104,50 +201,63 @@ Pembagian ini menjaga biaya tetap rendah: VPS murah tanpa GPU cukup menjalankan 
      -v autoclip_data:/app/data \
      autoclip-api
    ```
-3. Pasang reverse proxy HTTPS di VPS memakai **Caddy** (contoh tersedia di `publisher-web/Caddyfile.example`):
+3. Pasang **Caddy** menggunakan `publisher-web/Caddyfile.example` untuk HTTPS otomatis tanpa limit upload 1 MB:
    ```caddyfile
    api.domainkamu.com {
        reverse_proxy 127.0.0.1:8787
    }
    ```
-   Jika memakai Nginx, pastikan menambahkan `client_max_body_size 300M;` dan `proxy_read_timeout 600s;`.
+   *(Jika memakai Nginx, pastikan atur `client_max_body_size 300M;` dan `proxy_read_timeout 600s;`.)*
 
-### B. Frontend React di Vercel
-1. Import repository `Radit024/torockclip-` di Vercel.
-2. Atur konfigurasi proyek:
+</details>
+
+<details>
+<summary><strong>2. Deploy Frontend di Vercel</strong></summary>
+
+1. Import repository `Radit024/torockclip-` di dashboard Vercel.
+2. Atur pengaturan build:
    * **Root Directory:** `publisher-web/frontend`
    * **Framework Preset:** `Vite`
    * **Build Command:** `npm run build`
    * **Output Directory:** `dist`
 3. Tambahkan Environment Variable di Vercel:
-   * `VITE_API_URL` = `https://api.domainkamu.com` (tanpa garis miring di akhir).
-4. Deploy.
+   * `VITE_API_URL` = `https://api.domainkamu.com` *(tanpa garis miring di akhir)*
+4. Klik **Deploy**.
 
-### C. Hubungkan Laptop Lokal ke VPS
-Jalankan skrip worker di laptop saat Anda ingin memproses antrean YouTube:
+</details>
+
+<details>
+<summary><strong>3. Jalankan Local GPU Worker di Laptop Anda</strong></summary>
+
+Hubungkan laptop lokal ke backend VPS tanpa perlu buka port router di rumah:
 ```powershell
 cd D:\Autoclip\publisher-web
 .\start-worker.ps1 -Server https://api.domainkamu.com -Token ganti_token_rahasia
 ```
-Untuk mengirim folder klip hasil render manual (misalnya hasil Remotion) ke VPS sekaligus:
+
+Untuk langsung mengunggah folder klip hasil render manual (misalnya hasil Remotion) ke VPS:
 ```powershell
 .\start-worker.ps1 -Server https://api.domainkamu.com -Token ganti_token_rahasia -SyncDir D:\Autoclip\projects\cIP7foUraNc\clips-remotion
 ```
 
-## Referensi Variabel Lingkungan Backend
+</details>
 
-Salin `publisher-web/.env.example` menjadi `.env` saat dibutuhkan:
+<details>
+<summary><strong>4. Referensi Variabel Lingkungan Backend</strong></summary>
 
 | Variabel | Fungsi |
 |---|---|
 | `PORT` | Port server FastAPI (default `8787`). |
-| `DASHBOARD_PASSWORD` | Kata sandi login dashboard. Kosongkan untuk akses langsung di lokal, wajib diisi di VPS publik. |
+| `DASHBOARD_PASSWORD` | Kata sandi login dashboard. Kosongkan untuk lokal, wajib diisi di VPS publik. |
 | `WORKER_TOKEN` | Token otorisasi untuk `local_worker.py` agar hanya laptop Anda yang bisa mengambil antrean dan mengunggah klip. |
 | `CORS_ORIGINS` | Daftar asal frontend yang diizinkan (pisahkan koma), contoh `https://nama-app.vercel.app`. |
-| `COOKIE_SECURE` | Set `true` saat frontend (Vercel HTTPS) dan backend (VPS HTTPS) berada pada domain berbeda. |
-| `MAX_UPLOAD_MB` | Batas ukuran maksimal unggahan video dalam MB (default `250`). |
-| `AUTOCLIP_DATA_DIR` | Lokasi penyimpanan database SQLite (`publisher.db`) dan folder unggahan. |
+| `COOKIE_SECURE` | Set `true` saat frontend (Vercel HTTPS) dan backend (VPS HTTPS) berada di domain berbeda. |
+| `MAX_UPLOAD_MB` | Batas ukuran unggahan video manual dalam MB (default `250`). |
+| `AUTOCLIP_DATA_DIR` | Lokasi penyimpanan database SQLite (`publisher.db`) dan unggahan video. |
 
-## Catatan Keamanan
+</details>
 
-File database lokal (`publisher-web/data/publisher.db` yang menyimpan API Key aggregator), berkas `.env`, lingkungan `.venv`, `node_modules`, folder proyek video (`projects/`), dan aset media mentah sudah dikecualikan melalui `.gitignore` agar tidak pernah ikut terkirim ke GitHub.
+---
+
+> [!NOTE]
+> **Keamanan Repository:** database lokal (`publisher-web/data/publisher.db` yang menyimpan API Key aggregator), berkas `.env`, lingkungan `.venv`, `node_modules`, folder proyek video (`projects/`), dan aset media mentah dikecualikan melalui `.gitignore` agar tidak pernah ikut terkirim ke GitHub.
