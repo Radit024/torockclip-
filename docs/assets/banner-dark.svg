@@ -14,10 +14,10 @@
     <text x="16" y="13" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">CUDA Whisper + NVENC / Remotion</text>
 
     <circle cx="268" cy="8" r="4" fill="#60A5FA"/>
-    <text x="279" y="13" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">Hybrid VPS + Vercel + GPU Laptop</text>
+    <text x="279" y="13" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">Monitor Live YouTube (VPS + Vercel)</text>
 
-    <circle cx="528" cy="8" r="4" fill="#F0835E"/>
-    <text x="539" y="13" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">Cover 0,16 dtk + Antislop Copy</text>
+    <circle cx="548" cy="8" r="4" fill="#F0835E"/>
+    <text x="559" y="13" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">Cover 0,16 dtk + Antislop Copy</text>
   </g>
 
   <!-- Right architectural visual: 9:16 studio preview card + pipeline nodes -->
@@ -35,11 +35,11 @@
     <polygon points="73,172 73,190 89,181" fill="#E4E4E7"/>
 
     <!-- Right pipeline column -->
-    <text x="154" y="42" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="700">Alur Kirim Klip</text>
+    <text x="154" y="42" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="13" font-weight="700">Alur Kerja</text>
 
     <rect x="154" y="56" width="140" height="34" rx="8" fill="#272727" stroke="#33353B"/>
-    <circle cx="168" cy="73" r="3.5" fill="#60A5FA"/>
-    <text x="178" y="77" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="12" font-weight="600">Antrean YouTube</text>
+    <circle cx="168" cy="73" r="3.5" fill="#4ADE80"/>
+    <text x="178" y="77" fill="#E4E4E7" font-family="'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif" font-size="12" font-weight="600">Monitor Live YT</text>
 
     <path d="M224 90V104" stroke="#787880" stroke-width="1.5" stroke-linecap="round"/>
 

@@ -135,14 +135,35 @@ def init_db() -> None:
                 channel_override TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS monitored_channels (
+                id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                handle TEXT NOT NULL DEFAULT '',
+                channel_url TEXT NOT NULL,
+                is_live INTEGER NOT NULL DEFAULT 0,
+                live_video_id TEXT NOT NULL DEFAULT '',
+                live_title TEXT NOT NULL DEFAULT '',
+                live_url TEXT NOT NULL DEFAULT '',
+                live_thumbnail TEXT NOT NULL DEFAULT '',
+                last_notified_video_id TEXT NOT NULL DEFAULT '',
+                recent_videos_json TEXT NOT NULL DEFAULT '[]',
+                last_checked_at TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         defaults = {
             "default_provider": "woopsocial",
-            "default_hashtags": "#fyp #reels #tiktokindonesia",
+            "default_hashtags": "#klip #reels #tiktokindonesia",
             "default_tiktok_privacy": "PUBLIC_TO_EVERYONE",
             "default_instagram_share_to_feed": "true",
             "default_timezone": "Asia/Jakarta",
+            "monitor_interval_minutes": "5",
+            "live_webhook_url": "",
         }
         for key, value in defaults.items():
             conn.execute(
@@ -556,6 +577,8 @@ def update_settings(values: dict[str, Any]) -> dict[str, str]:
         "default_tiktok_privacy",
         "default_instagram_share_to_feed",
         "default_timezone",
+        "monitor_interval_minutes",
+        "live_webhook_url",
     }
     with get_conn() as conn:
         for k, v in values.items():
@@ -923,5 +946,180 @@ def upsert_clip_marker(
         "channel_override": next_channel,
         "updated_at": now,
     }
+
+
+# ---- Monitored YouTube Live Channels ---------------------------------------
+
+
+def _serialize_channel(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "channel_id": row["channel_id"],
+        "name": row["name"],
+        "handle": row["handle"],
+        "channel_url": row["channel_url"],
+        "is_live": bool(row["is_live"]),
+        "live_video_id": row["live_video_id"],
+        "live_title": row["live_title"],
+        "live_url": row["live_url"],
+        "live_thumbnail": row["live_thumbnail"],
+        "last_notified_video_id": row["last_notified_video_id"],
+        "recent_videos": json.loads(row["recent_videos_json"] or "[]"),
+        "last_checked_at": row["last_checked_at"],
+        "last_error": row["last_error"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_monitored_channels() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM monitored_channels ORDER BY is_live DESC, name ASC"
+        ).fetchall()
+    return [_serialize_channel(r) for r in rows]
+
+
+def get_monitored_channel(row_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM monitored_channels WHERE id = ?", (row_id,)
+        ).fetchone()
+    return _serialize_channel(row) if row else None
+
+
+def upsert_monitored_channel(
+    *,
+    channel_id: str,
+    name: str,
+    handle: str,
+    channel_url: str,
+    status_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    info = status_info or {}
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM monitored_channels WHERE channel_id = ?", (channel_id,)
+        ).fetchone()
+        if existing:
+            row_id = existing["id"]
+            conn.execute(
+                """
+                UPDATE monitored_channels
+                SET name = ?, handle = ?, channel_url = ?,
+                    is_live = ?, live_video_id = ?, live_title = ?,
+                    live_url = ?, live_thumbnail = ?, recent_videos_json = ?,
+                    last_checked_at = ?, last_error = '', updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    handle,
+                    channel_url,
+                    1 if info.get("is_live") else 0,
+                    str(info.get("live_video_id") or ""),
+                    str(info.get("live_title") or ""),
+                    str(info.get("live_url") or ""),
+                    str(info.get("live_thumbnail") or ""),
+                    json.dumps(info.get("recent_videos") or []),
+                    now,
+                    now,
+                    row_id,
+                ),
+            )
+        else:
+            row_id = f"ch_{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                """
+                INSERT INTO monitored_channels (
+                    id, channel_id, name, handle, channel_url,
+                    is_live, live_video_id, live_title, live_url, live_thumbnail,
+                    last_notified_video_id, recent_videos_json, last_checked_at,
+                    last_error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '', ?, ?)
+                """,
+                (
+                    row_id,
+                    channel_id,
+                    name,
+                    handle,
+                    channel_url,
+                    1 if info.get("is_live") else 0,
+                    str(info.get("live_video_id") or ""),
+                    str(info.get("live_title") or ""),
+                    str(info.get("live_url") or ""),
+                    str(info.get("live_thumbnail") or ""),
+                    json.dumps(info.get("recent_videos") or []),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+        row = conn.execute(
+            "SELECT * FROM monitored_channels WHERE id = ?", (row_id,)
+        ).fetchone()
+    return _serialize_channel(row)
+
+
+def update_monitored_channel_scan(
+    row_id: str,
+    *,
+    status_info: dict[str, Any] | None = None,
+    last_error: str = "",
+    notified_video_id: str | None = None,
+) -> dict[str, Any] | None:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        if status_info is not None:
+            conn.execute(
+                """
+                UPDATE monitored_channels
+                SET is_live = ?,
+                    live_video_id = ?,
+                    live_title = ?,
+                    live_url = ?,
+                    live_thumbnail = ?,
+                    recent_videos_json = ?,
+                    last_notified_video_id = COALESCE(?, last_notified_video_id),
+                    last_checked_at = ?,
+                    last_error = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    1 if status_info.get("is_live") else 0,
+                    str(status_info.get("live_video_id") or ""),
+                    str(status_info.get("live_title") or ""),
+                    str(status_info.get("live_url") or ""),
+                    str(status_info.get("live_thumbnail") or ""),
+                    json.dumps(status_info.get("recent_videos") or []),
+                    notified_video_id,
+                    now,
+                    last_error,
+                    now,
+                    row_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE monitored_channels
+                SET last_checked_at = ?, last_error = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (now, last_error, now, row_id),
+            )
+        row = conn.execute(
+            "SELECT * FROM monitored_channels WHERE id = ?", (row_id,)
+        ).fetchone()
+    return _serialize_channel(row) if row else None
+
+
+def delete_monitored_channel(row_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM monitored_channels WHERE id = ?", (row_id,))
+        return cur.rowcount > 0
+
 
 

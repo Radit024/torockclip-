@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import urllib.parse
@@ -39,6 +40,12 @@ from .library import (
     resolve_local_media,
     resolve_uploaded_media,
 )
+from .live_monitor import (
+    MonitorError,
+    check_channel_status,
+    resolve_youtube_channel,
+    send_live_webhook,
+)
 from .media_prep import prepare_video_with_cover
 from .providers import ProviderError, UploadPostService, WoopSocialService
 
@@ -54,10 +61,67 @@ if CORS_ORIGINS:
     )
 
 
+_monitor_task: asyncio.Task[Any] | None = None
+
+
+def _scan_one_channel_sync(ch: dict[str, Any], webhook_url: str) -> dict[str, Any] | None:
+    try:
+        info = check_channel_status(ch["channel_id"])
+        notified_id: str | None = None
+        if (
+            info.get("is_live")
+            and info.get("live_video_id")
+            and info["live_video_id"] != ch.get("last_notified_video_id")
+        ):
+            if webhook_url:
+                send_live_webhook(
+                    webhook_url,
+                    channel_name=ch["name"],
+                    live_title=info.get("live_title") or "Sedang Live",
+                    live_url=info.get("live_url") or ch["channel_url"],
+                )
+            notified_id = str(info["live_video_id"])
+        return db.update_monitored_channel_scan(
+            ch["id"], status_info=info, last_error="", notified_video_id=notified_id
+        )
+    except Exception as exc:
+        return db.update_monitored_channel_scan(
+            ch["id"], last_error=str(exc)[:250]
+        )
+
+
+async def _background_live_monitor_loop() -> None:
+    while True:
+        settings = db.get_settings()
+        try:
+            interval_min = int(settings.get("monitor_interval_minutes") or "5")
+        except ValueError:
+            interval_min = 5
+
+        if interval_min <= 0:
+            await asyncio.sleep(60)
+            continue
+
+        await asyncio.sleep(max(1, interval_min) * 60)
+        webhook_url = settings.get("live_webhook_url", "")
+        channels = db.list_monitored_channels()
+        for ch in channels:
+            await asyncio.to_thread(_scan_one_channel_sync, ch, webhook_url)
+
+
 @app.on_event("startup")
-def _startup() -> None:
+async def _startup() -> None:
+    global _monitor_task
     ensure_dirs()
     db.init_db()
+    if _monitor_task is None or _monitor_task.done():
+        _monitor_task = asyncio.create_task(_background_live_monitor_loop())
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    if _monitor_task is not None and not _monitor_task.done():
+        _monitor_task.cancel()
 
 
 def require_auth(request: Request) -> None:
@@ -706,6 +770,73 @@ def retry_job(job_id: str) -> dict[str, Any]:
 def remove_job(job_id: str) -> dict[str, bool]:
     if not db.delete_job(job_id):
         raise HTTPException(status_code=404, detail="Riwayat kiriman tidak ditemukan.")
+    return {"deleted": True}
+
+
+# ---- YouTube Live Channel Monitor ------------------------------------------
+
+
+class MonitorChannelCreatePayload(BaseModel):
+    channel: str = Field(..., min_length=2, max_length=240)
+
+
+@app.get("/api/monitor/channels", dependencies=[Depends(require_auth)])
+def get_monitored_channels() -> dict[str, Any]:
+    settings = db.get_settings()
+    try:
+        interval = int(settings.get("monitor_interval_minutes") or "5")
+    except ValueError:
+        interval = 5
+    return {
+        "channels": db.list_monitored_channels(),
+        "interval_minutes": interval,
+    }
+
+
+@app.post("/api/monitor/channels", dependencies=[Depends(require_auth)])
+async def add_monitored_channel(payload: MonitorChannelCreatePayload) -> dict[str, Any]:
+    try:
+        resolved = await asyncio.to_thread(resolve_youtube_channel, payload.channel)
+        status_info = await asyncio.to_thread(check_channel_status, resolved["channel_id"])
+    except MonitorError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    saved = db.upsert_monitored_channel(
+        channel_id=resolved["channel_id"],
+        name=resolved["name"],
+        handle=resolved["handle"],
+        channel_url=resolved["channel_url"],
+        status_info=status_info,
+    )
+    return {"channel": saved}
+
+
+@app.post("/api/monitor/scan", dependencies=[Depends(require_auth)])
+async def scan_all_monitored_channels() -> dict[str, Any]:
+    settings = db.get_settings()
+    webhook_url = settings.get("live_webhook_url", "")
+    channels = db.list_monitored_channels()
+    for ch in channels:
+        await asyncio.to_thread(_scan_one_channel_sync, ch, webhook_url)
+    return {"channels": db.list_monitored_channels()}
+
+
+@app.post("/api/monitor/channels/{row_id}/scan", dependencies=[Depends(require_auth)])
+async def scan_single_monitored_channel(row_id: str) -> dict[str, Any]:
+    ch = db.get_monitored_channel(row_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Channel pantauan tidak ditemukan.")
+    settings = db.get_settings()
+    updated = await asyncio.to_thread(
+        _scan_one_channel_sync, ch, settings.get("live_webhook_url", "")
+    )
+    return {"channel": updated}
+
+
+@app.delete("/api/monitor/channels/{row_id}", dependencies=[Depends(require_auth)])
+def remove_monitored_channel(row_id: str) -> dict[str, bool]:
+    if not db.delete_monitored_channel(row_id):
+        raise HTTPException(status_code=404, detail="Channel pantauan tidak ditemukan.")
     return {"deleted": True}
 
 

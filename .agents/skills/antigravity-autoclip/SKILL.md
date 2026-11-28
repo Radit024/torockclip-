@@ -46,8 +46,9 @@ Workspace ini memakai `D:\Autoclip\.venv\Scripts\python.exe` (Python 3.12 + PyTo
      - **Dilarang memakai kosakata dan klise AI:** hindari *unlock, elevate, seamless, game-changer, next-level, revolutionary, di era digital, bukan cuma X tapi juga Y, baca lagi, let that sink in, real talk, honestly?, simak selengkapnya*, atau CTA generik.
      - **Nol fakta karangan (R-17, R-36):** seluruh nama, kutipan, angka, dan konteks kejadian wajib berasal langsung dari transkrip atau momen video.
      - **Tanpa ALL CAPS shouting di paragraf caption**, tanpa tanda kutip berlebihan di kata biasa, tanpa deretan kalimat drama staccato buatan, dan tanpa emoji tempelan di awal judul.
-     - **Gaya manusia dan spesifik:** langsung masuk ke momen inti (sebut pelakunya dan kejadian spesifiknya), variasikan panjang kalimat agar enak dibaca keras, akhiri dengan 1 pertanyaan relevan yang memicu diskusi + kredit channel sumber + 4–5 hashtag fokus (tanpa spam).
+     - **Gaya manusia dan spesifik:** langsung masuk ke momen inti (sebut pelakunya dan kejadian spesifiknya), variasikan panjang kalimat agar enak dibaca keras, akhiri dengan 1 pertanyaan relevan yang memicu diskusi + **wajib selalu tag akun (`@handle`) pemilik stream/channel sumber** (ambil dari `uploader_id` di `source.json` atau metadata `yt-dlp`, jangan mengarang handle) + 4–5 hashtag fokus (tanpa spam).
      - Selalu jalankan loop **Draft -> Audit -> Final** sebelum menyimpan caption.
+     - **Sinkron Website (`publisher-web`):** pastikan `captions.md` (di folder output klip bersama `.mp4`) dan `source.json` (di root folder proyek berisi `uploader` dan `uploader_id`) selalu tersedia agar judul, channel, dan caption langsung tampil di website Autoclip Desk.
    - Pilihan `reframe`: `"auto"` (face-centered 9:16), `"center"`, `"fit"` (blur background), `"stack"` (facecam + gameplay), atau `"horizontal"`.
 
 5. **Render Klip + Cover PNG Otomatis (`cut` cepat via FFmpeg NVENC, atau mode styled/meme via Remotion):**

@@ -206,11 +206,24 @@ def _slug_tag(name: str) -> str:
     return f"#{clean}" if len(clean) >= 3 else ""
 
 
+def _format_handle(channel: str = "", channel_handle: str = "") -> str:
+    raw = (channel_handle or "").strip()
+    if raw:
+        clean = re.sub(r"[^A-Za-z0-9._]+", "", raw.lstrip("@"))
+        if len(clean) >= 2:
+            return f"@{clean}"
+    clean_ch = re.sub(r"[^A-Za-z0-9._]+", "", channel or "")
+    if len(clean_ch) >= 3 and channel not in ("Unggahan Manual", "Worker Laptop"):
+        return f"@{clean_ch}"
+    return ""
+
+
 def build_antislop_caption(
     *,
     snippet: str,
     title: str,
     channel: str = "",
+    channel_handle: str = "",
     extra_hashtags: str = "",
 ) -> str:
     """Susun caption natural berbasis teks asli video (tanpa mengarang fakta)."""
@@ -222,7 +235,13 @@ def build_antislop_caption(
     body_parts: list[str] = []
     if base:
         body_parts.append(base)
-    if channel and channel.lower() not in base.lower() and channel not in ("Unggahan Manual", "Worker Laptop"):
+    handle = _format_handle(channel, channel_handle)
+    if handle:
+        if channel and channel.lower() not in (handle.lstrip("@").lower(), "unggahan manual", "worker laptop"):
+            body_parts.append(f"Sumber: {handle} ({channel})")
+        else:
+            body_parts.append(f"Sumber: {handle}")
+    elif channel and channel.lower() not in base.lower() and channel not in ("Unggahan Manual", "Worker Laptop"):
         body_parts.append(f"Sumber: {channel}.")
 
     tags: list[str] = []

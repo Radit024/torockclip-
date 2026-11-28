@@ -206,6 +206,7 @@ def main() -> None:
     style = cfg.get("style", {})
     use_nvenc = _has_nvenc(ffmpeg)
     summary_lines = [f"# Paket Upload TikTok / Shorts — {video_path.name}\n"]
+    captions_md_lines = [f"# Caption Siap Upload — {video_path.name}\n", "---\n"]
 
     for idx, clip in enumerate(cfg.get("clips", []), 1):
         cid = str(clip.get("id", f"{idx:02d}"))
@@ -352,9 +353,24 @@ def main() -> None:
             f"- **Durasi:** `{dur:.1f} detik`\n"
             f"- **Caption Siap Upload:**\n  > {clip.get('caption') or '-'}\n"
         )
+        cap_body = str(clip.get("caption") or "").strip()
+        if cap_body:
+            cover_line = f"**Cover:** `{out_png.name}`\n" if out_png else ""
+            captions_md_lines.append(
+                f"## Clip {cid} — {title}\n"
+                f"**Video:** `{out_mp4.name}`\n"
+                f"{cover_line}\n"
+                f"**Judul YouTube Shorts:**\n"
+                f"`{title}`\n\n"
+                f"**Caption TikTok / Reels:**\n"
+                f"```\n{cap_body}\n```\n\n---\n"
+            )
 
     summary_file = out_dir / "upload_pack.md"
     summary_file.write_text("\n".join(summary_lines), encoding="utf-8")
+    if len(captions_md_lines) > 2:
+        captions_file = out_dir / "captions.md"
+        captions_file.write_text("\n".join(captions_md_lines), encoding="utf-8")
     print(f"[remotion] Selesai -> {out_dir} (ringkasan: {summary_file.name})", flush=True)
 
 

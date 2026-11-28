@@ -5,20 +5,28 @@ interface IconProps {
   size?: number;
 }
 
-export function QueueIcon({ filled = false, size = 20 }: IconProps) {
+export function MonitorIcon({ filled = false, size = 20 }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
       {filled ? (
         <>
-          <rect x="2.5" y="3.5" width="15" height="9.5" rx="2" fill="currentColor" />
-          <path d="M8.5 6.4L12.6 8.3L8.5 10.2V6.4Z" fill="var(--bg-surface)" />
-          <rect x="4" y="15" width="12" height="2" rx="1" fill="currentColor" />
+          <circle cx="10" cy="10" r="2.6" fill="currentColor" />
+          <path
+            d="M6.3 6.3A5.2 5.2 0 0 0 6.3 13.7M13.7 6.3A5.2 5.2 0 0 1 13.7 13.7M3.8 3.8A8.8 8.8 0 0 0 3.8 16.2M16.2 3.8A8.8 8.8 0 0 1 16.2 16.2"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
         </>
       ) : (
         <>
-          <rect x="3" y="4" width="14" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.75" />
-          <path d="M8.7 6.8L12.2 8.5L8.7 10.2V6.8Z" fill="currentColor" />
-          <path d="M4.5 15.8H15.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+          <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.75" />
+          <path
+            d="M6.4 6.4A5.1 5.1 0 0 0 6.4 13.6M13.6 6.4A5.1 5.1 0 0 1 13.6 13.6M3.9 3.9A8.6 8.6 0 0 0 3.9 16.1M16.1 3.9A8.6 8.6 0 0 1 16.1 16.1"
+            stroke="currentColor"
+            strokeWidth="1.65"
+            strokeLinecap="round"
+          />
         </>
       )}
     </svg>

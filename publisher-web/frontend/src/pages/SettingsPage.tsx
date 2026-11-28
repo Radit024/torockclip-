@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, ApiError, AppSettings, WorkerStatus } from "../api/client";
+import { api, ApiError, AppSettings } from "../api/client";
 import { StatusIndicator } from "../components/StatusIndicator";
 
 interface SettingsPageProps {
@@ -8,7 +8,6 @@ interface SettingsPageProps {
   settings: AppSettings | null;
   passwordProtected: boolean;
   workerTokenConfigured: boolean;
-  workers: WorkerStatus[];
   projectsDir: string;
   localAvailable: boolean;
   onSettingsSaved: (next: AppSettings) => void;
@@ -21,7 +20,6 @@ export function SettingsPage({
   settings,
   passwordProtected,
   workerTokenConfigured,
-  workers,
   projectsDir,
   localAvailable,
   onSettingsSaved,
@@ -30,6 +28,7 @@ export function SettingsPage({
   const [defaultHashtags, setDefaultHashtags] = useState("");
   const [defaultPrivacy, setDefaultPrivacy] = useState("PUBLIC_TO_EVERYONE");
   const [shareToFeed, setShareToFeed] = useState(true);
+  const [liveWebhookUrl, setLiveWebhookUrl] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -37,6 +36,7 @@ export function SettingsPage({
       setDefaultHashtags(settings.default_hashtags || "");
       setDefaultPrivacy(settings.default_tiktok_privacy || "PUBLIC_TO_EVERYONE");
       setShareToFeed(settings.default_instagram_share_to_feed !== "false");
+      setLiveWebhookUrl(settings.live_webhook_url || "");
     }
   }, [settings]);
 
@@ -48,6 +48,7 @@ export function SettingsPage({
         default_hashtags: defaultHashtags.trim(),
         default_tiktok_privacy: defaultPrivacy,
         default_instagram_share_to_feed: shareToFeed ? "true" : "false",
+        live_webhook_url: liveWebhookUrl.trim(),
       });
       onSettingsSaved(res.settings);
       onNotify("Pengaturan disimpan", "success");
@@ -161,6 +162,23 @@ export function SettingsPage({
             </span>
           </label>
 
+          <div className="field-group" style={{ marginBottom: 20 }}>
+            <label htmlFor="live-webhook-input" className="section-label">
+              Discord Webhook Notifikasi Live (opsional)
+            </label>
+            <input
+              id="live-webhook-input"
+              type="url"
+              className="input-box"
+              value={liveWebhookUrl}
+              onChange={(e) => setLiveWebhookUrl(e.target.value)}
+              placeholder="https://discord.com/api/webhooks/..."
+            />
+            <p className="field-hint">
+              Jika diisi, server otomatis mengirim pemberitahuan saat channel yang dipantau mulai live di YouTube.
+            </p>
+          </div>
+
           <button type="submit" className="btn btn-primary" disabled={saving}>
             {saving ? "Menyimpan..." : "Simpan Pengaturan"}
           </button>
@@ -181,7 +199,7 @@ export function SettingsPage({
               />
             </div>
             <div className="outcome-row">
-              <span style={{ fontSize: "var(--text-ui)" }}>Token Local GPU Worker</span>
+              <span style={{ fontSize: "var(--text-ui)" }}>Token Sync Klip Laptop</span>
               <StatusIndicator
                 state={workerTokenConfigured ? "connected" : "queued"}
                 customLabel={
@@ -192,24 +210,14 @@ export function SettingsPage({
               />
             </div>
             <div className="outcome-row">
-              <span style={{ fontSize: "var(--text-ui)" }}>Status Worker Laptop</span>
-              <StatusIndicator
-                state={workers.some((w) => w.online) ? "online" : "offline"}
-                customLabel={
-                  workers.find((w) => w.online)?.gpu_info ||
-                  (workers.some((w) => w.online) ? "Online" : "Belum terhubung")
-                }
-              />
-            </div>
-            <div className="outcome-row">
               <span style={{ fontSize: "var(--text-ui)" }}>Folder Klip Lokal</span>
               <StatusIndicator
                 state={localAvailable ? "connected" : "unchecked"}
-                customLabel={localAvailable ? "Terdeteksi" : "Tidak tersedia (pakai unggah / worker)"}
+                customLabel={localAvailable ? "Terdeteksi" : "Tidak tersedia (pakai unggah / sync laptop)"}
               />
             </div>
             <p className="field-hint" style={{ marginTop: 4 }}>
-              Saat dideploy ke VPS, jalankan <code>.\start-worker.ps1 -Server https://domain-anda.com -Token WORKER_TOKEN</code> di laptop lokal agar video YouTube dari tab Antrean Klip diproses otomatis oleh GPU laptop. Lokasi proyek lokal: <span className="mono-text">{projectsDir || "-"}</span>.
+              Untuk mengirim klip hasil render dari laptop ke website VPS, jalankan <code>.\start-worker.ps1 -Server https://api.domainkamu.com -Token WORKER_TOKEN -SyncDir D:\Autoclip\projects\...</code>. Lokasi proyek lokal: <span className="mono-text">{projectsDir || "-"}</span>.
             </p>
           </div>
         </section>

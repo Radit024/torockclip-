@@ -93,6 +93,35 @@ export interface AppSettings {
   default_tiktok_privacy: string;
   default_instagram_share_to_feed: string;
   default_timezone: string;
+  monitor_interval_minutes: string;
+  live_webhook_url: string;
+}
+
+export interface RecentChannelVideo {
+  video_id: string;
+  title: string;
+  url: string;
+  published_at: string;
+  thumbnail_url: string;
+}
+
+export interface MonitoredChannel {
+  id: string;
+  channel_id: string;
+  name: string;
+  handle: string;
+  channel_url: string;
+  is_live: boolean;
+  live_video_id: string;
+  live_title: string;
+  live_url: string;
+  live_thumbnail: string;
+  last_notified_video_id: string;
+  recent_videos: RecentChannelVideo[];
+  last_checked_at: string;
+  last_error: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ClipJobResultItem {
@@ -368,28 +397,25 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listClipJobs: (state?: string) => {
-    const qs = state && state !== "all" ? `?state=${encodeURIComponent(state)}` : "";
-    return request<{ jobs: ClipJob[]; workers: WorkerStatus[] }>(`/api/clip-jobs${qs}`);
-  },
-  createClipJob: (payload: {
-    youtube_url: string;
-    title?: string;
-    source_mode: "video" | "live";
-    start_time?: string;
-    end_time?: string;
-    live_duration?: number;
-    target_clips: number;
-    aspect_ratio: "9:16" | "16:9";
-    clip_style: "clean" | "meme";
-    notes?: string;
-  }) =>
-    request<{ job: ClipJob }>("/api/clip-jobs", {
+  listMonitoredChannels: () =>
+    request<{ channels: MonitoredChannel[]; interval_minutes: number }>(
+      "/api/monitor/channels"
+    ),
+  addMonitoredChannel: (channel: string) =>
+    request<{ channel: MonitoredChannel }>("/api/monitor/channels", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ channel }),
     }),
-  retryClipJob: (id: string) =>
-    request<{ job: ClipJob }>(`/api/clip-jobs/${id}/retry`, { method: "POST" }),
-  deleteClipJob: (id: string) =>
-    request<{ deleted: boolean }>(`/api/clip-jobs/${id}`, { method: "DELETE" }),
+  scanAllMonitoredChannels: () =>
+    request<{ channels: MonitoredChannel[] }>("/api/monitor/scan", {
+      method: "POST",
+    }),
+  scanMonitoredChannel: (id: string) =>
+    request<{ channel: MonitoredChannel }>(`/api/monitor/channels/${id}/scan`, {
+      method: "POST",
+    }),
+  deleteMonitoredChannel: (id: string) =>
+    request<{ deleted: boolean }>(`/api/monitor/channels/${id}`, {
+      method: "DELETE",
+    }),
 };

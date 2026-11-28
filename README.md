@@ -26,10 +26,10 @@
 
 ---
 
-**Torockclip** menggabungkan pipeline pemotongan klip vertikal 9:16 berbasis GPU lokal (`yt-dlp`, `faster-whisper` CUDA, FFmpeg NVENC, dan Remotion) dengan dashboard web **Autoclip Desk** untuk mengelola antrean video/live YouTube serta mengirim atau menjadwalkan unggahan ke **TikTok**, **Instagram Reels**, dan **YouTube Shorts** lewat aggregator API (**WoopSocial** dan **Upload-Post**).
+**Torockclip** menggabungkan pipeline pemotongan klip vertikal 9:16 berbasis GPU lokal (`yt-dlp`, `faster-whisper` CUDA, FFmpeg NVENC, dan Remotion) dengan website **Autoclip Desk** yang berfokus pada dua peran utama: **Monitor Live Channel YouTube** (24/7 otomatis + notifikasi webhook opsional) dan **Uploader TikTok, Instagram Reels, serta YouTube Shorts** lewat aggregator API (**WoopSocial** dan **Upload-Post**).
 
 > [!TIP]
-> Arsitektur ini dirancang hemat biaya: **Frontend** berjalan gratis di **Vercel**, **Backend + Database** berjalan 24/7 di **VPS ringan tanpa GPU**, sementara pekerjaan berat (unduh YouTube, transkripsi CUDA, dan render NVENC/Remotion) tetap dikerjakan oleh **GPU laptop lokal Anda**.
+> Website dirancang ringan untuk berjalan 24/7: **Frontend** di **Vercel**, **Backend + SQLite** di **VPS tanpa GPU** untuk memantau channel YouTube yang sedang live sekaligus menampung dan menjadwalkan upload klip, sementara proses potong & edit video tetap dilakukan di **laptop lokal dengan GPU**.
 
 ---
 
@@ -76,17 +76,15 @@ Seluruh halaman mendukung navigasi bawah 5 tab (`Upload`, `Antrean`, `Riwayat`, 
 
 ```mermaid
 flowchart LR
+    YT_CH["Channel YouTube<br/>(@handle / UC ID)"] -->|"Pindai Live + RSS Feed<br/>(otomatis tiap 5-15 mnt)"| B["Backend FastAPI + SQLite<br/>(VPS Docker + Caddy HTTPS)"]
+    B -->|"Notifikasi Live (opsional)"| DC["Discord Webhook"]
+
     U["Browser / HP"] -->|"HTTPS"| V["Frontend React + Vite<br/>(Vercel)"]
-    V -->|"REST API + Streaming Media<br/>(VITE_API_URL + CORS)"| B["Backend FastAPI + SQLite<br/>(VPS Docker + Caddy HTTPS)"]
+    V -->|"Monitor Live + Uploader<br/>(VITE_API_URL + CORS)"| B
 
-    subgraph Laptop["Laptop Lokal (GPU NVIDIA)"]
-      W["local_worker.py<br/>(Koneksi Outbound + WORKER_TOKEN)"]
-      P["autoclip.py / remotion_render.py<br/>(yt-dlp + CUDA Whisper + NVENC)"]
-      W --> P
-    end
+    L["Laptop Lokal (GPU NVIDIA)<br/>autoclip.py + Remotion"] -->|"Unggah / Sync Klip Jadi<br/>(.mp4 + .cover.png + caption)"| B
 
-    W -->|"Heartbeat, Claim Antrean,<br/>Upload Klip + Cover + Caption"| B
-    B -->|"Embed Cover 0,16 dtk (FFmpeg)<br/>+ Publish / Jadwal"| A["WoopSocial / Upload-Post"]
+    B -->|"Semat Cover 0,16 dtk (FFmpeg)<br/>+ Publish / Jadwal"| A["WoopSocial / Upload-Post"]
     A --> TT["TikTok"]
     A --> IG["Instagram Reels"]
     A --> YT["YouTube Shorts"]
@@ -96,11 +94,12 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    S["Input Link Video / Live YouTube"] --> Q{"Pilih Gaya Edit Klip"}
+    M0["Monitor Live di Website<br/>(Deteksi Channel Sedang Live + VOD Terbaru)"] --> S["Salin Link / Perintah Autoclip di Laptop"]
+    S --> Q{"Pilih Gaya Edit Klip"}
     Q -->|"Dengan Meme &amp; Efek"| R1["Remotion Studio<br/>(Popup Meme, Zoom, SFX, Cover PNG)"]
     Q -->|"Tanpa Meme (Bersih)"| R2["FFmpeg NVENC<br/>(Potong Cepat + Subtitle Rapi)"]
 
-    R1 --> M["Deteksi Channel Otomatis<br/>+ Kategori Belum / Sudah Upload"]
+    R1 --> M["Upload / Sync Klip ke Dashboard<br/>(Filter Channel + Belum / Sudah Upload)"]
     R2 --> M
 
     M --> C["Audit &amp; Rapikan Caption<br/>(Standar Antislop Copywriting)"]
@@ -114,10 +113,10 @@ flowchart TD
 
 | Modul | Kemampuan Inti |
 |---|---|
-| **Upload Klip** | Membaca klip `.mp4`, cover `.cover.png`, nama channel (`source.json`), dan caption (`captions.md`) dari proyek lokal maupun unggahan worker. Dilengkapi filter `Semua` / `Belum` / `Sudah`, filter kategori per channel, dan tombol *Tandai Sudah Upload*. |
+| **Monitor Live YouTube** | Tambah channel YouTube via `@handle`, URL, atau Channel ID tanpa API Key. Memindai status **Sedang Live** dan daftar 5 VOD terbaru (RSS resmi YouTube) secara otomatis sesuai interval, lengkap dengan tombol *Salin Link*, *Salin Perintah Clip*, serta notifikasi **Discord Webhook** opsional saat channel mulai live. |
+| **Upload Klip** | Membaca klip `.mp4`, cover `.cover.png`, nama channel (`source.json`), dan caption (`captions.md`) dari proyek lokal maupun unggahan/sync ke VPS. Dilengkapi filter `Semua` / `Belum` / `Sudah`, filter kategori per channel, dan tombol *Tandai Sudah Upload*. |
 | **Cover Otomatis (`0,16 dtk`)** | Karena API WoopSocial dan TikTok mengambil sampul dari frame pertama (`0 ms`) video, backend otomatis menyisipkan file `.cover.png` selama `0,16 detik` di awal salinan sementara `.mp4` sebelum dikirim tanpa mengubah file asli. |
-| **Antislop Copywriting** | Pemeriksa caption real-time untuk mendeteksi em dash, klise AI, ALL CAPS beruntun, dan spam hashtag, lengkap dengan tombol *Rapikan Caption* dan *Draft Antislop*. Aturan yang sama juga aktif pada `local_worker.py` dan skill autoclip. |
-| **Antrean Klip YouTube** | Tempel link video/VOD (dengan rentang waktu opsional) atau live stream di website, pilih gaya **Dengan Meme & Efek** atau **Tanpa Meme**, lalu pantau status koneksi dan progres render laptop secara langsung. |
+| **Antislop Copywriting** | Pemeriksa caption real-time untuk mendeteksi em dash, klise AI, ALL CAPS beruntun, dan spam hashtag, lengkap dengan tombol *Rapikan Caption* dan *Draft Antislop*. Aturan yang sama juga aktif pada skill autoclip lokal. |
 | **Multi-Akun & Riwayat** | Mulai dari 1 profil gratis (WoopSocial free plan: 1 TikTok + 1 Instagram) atau tambahkan banyak profil sekaligus. Memantau status pengiriman per platform dan menyediakan tombol coba ulang untuk platform yang gagal. |
 
 ---

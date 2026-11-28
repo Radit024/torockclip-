@@ -161,6 +161,7 @@ def cmd_download(args: argparse.Namespace) -> None:
                 "id": raw.get("id"),
                 "title": raw.get("title"),
                 "uploader": raw.get("uploader") or raw.get("channel"),
+                "uploader_id": raw.get("uploader_id") or "",
                 "duration": raw.get("duration"),
                 "is_live": bool(raw.get("is_live")),
                 "was_live": bool(raw.get("was_live")),

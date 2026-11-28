@@ -96,6 +96,7 @@ def _build_clips_plan(
     aspect_ratio: str,
     default_title: str,
     channel: str = "",
+    channel_handle: str = "",
 ) -> dict[str, Any]:
     """Bangun clips.json otomatis dari transcript.json (segmen padat + batas kalimat)."""
     transcript_path = work_dir / "transcript.json"
@@ -170,6 +171,7 @@ def _build_clips_plan(
                     snippet=snippet,
                     title=short_title,
                     channel=channel,
+                    channel_handle=channel_handle,
                 ),
             }
         )
@@ -279,12 +281,20 @@ def _process_job(server: str, token: str, worker_name: str, job: dict[str, Any])
         # 3. Build clips.json & Cut with NVENC GPU
         report("rendering", 70, "Memilih momen terbaik dan merender klip dengan GPU...")
         channel_name = _detect_project_channel(job_dir, str(job.get("title") or job_id)[:40])
+        channel_handle = ""
+        src_json = job_dir / "source.json"
+        if src_json.is_file():
+            try:
+                channel_handle = str(json.loads(src_json.read_text(encoding="utf-8")).get("uploader_id") or "").strip()
+            except Exception:
+                channel_handle = ""
         plan = _build_clips_plan(
             work_dir=work_dir,
             target_clips=int(job.get("target_clips") or 4),
             aspect_ratio=str(job.get("aspect_ratio") or "9:16"),
             default_title=str(job.get("title") or "Klip YouTube"),
             channel=channel_name,
+            channel_handle=channel_handle,
         )
         plan["video"] = source_mp4.name
         clips_json_path = job_dir / "clips.json"

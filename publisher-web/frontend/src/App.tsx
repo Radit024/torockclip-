@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { AccountProfile, api, AppSettings, AuthStatus, WorkerStatus } from "./api/client";
+import { AccountProfile, api, AppSettings, AuthStatus } from "./api/client";
 import {
   AccountsIcon,
   HistoryIcon,
-  QueueIcon,
+  MonitorIcon,
   SettingsIcon,
   SunMoonIcon,
   UploadIcon,
@@ -11,12 +11,12 @@ import {
 import { LoginGate } from "./components/LoginGate";
 import { Toast, ToastMessage } from "./components/Toast";
 import { AccountsPage } from "./pages/AccountsPage";
-import { ClippingQueuePage } from "./pages/ClippingQueuePage";
 import { HistoryPage } from "./pages/HistoryPage";
+import { LiveMonitorPage } from "./pages/LiveMonitorPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { UploadStudioPage } from "./pages/UploadStudioPage";
 
-type PageKey = "upload" | "queue" | "history" | "accounts" | "settings";
+type PageKey = "upload" | "monitor" | "history" | "accounts" | "settings";
 
 function getInitialTheme(): "light" | "dark" {
   try {
@@ -37,7 +37,6 @@ export function App() {
   const [projectsDir, setProjectsDir] = useState("");
   const [passwordProtected, setPasswordProtected] = useState(false);
   const [workerTokenConfigured, setWorkerTokenConfigured] = useState(false);
-  const [workers, setWorkers] = useState<WorkerStatus[]>([]);
   const [localAvailable, setLocalAvailable] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -61,7 +60,6 @@ export function App() {
     setProjectsDir(setRes.projects_dir);
     setPasswordProtected(setRes.password_protected);
     setWorkerTokenConfigured(setRes.worker_token_configured);
-    setWorkers(setRes.workers || []);
     setLocalAvailable(setRes.local_projects_available);
   }, []);
 
@@ -114,7 +112,7 @@ export function App() {
 
   const navItems: Array<{ key: PageKey; label: string; shortLabel: string }> = [
     { key: "upload", label: "Upload Klip", shortLabel: "Upload" },
-    { key: "queue", label: "Antrean Klip", shortLabel: "Antrean" },
+    { key: "monitor", label: "Monitor Live", shortLabel: "Live" },
     { key: "history", label: "Riwayat & Jadwal", shortLabel: "Riwayat" },
     { key: "accounts", label: "Akun Terhubung", shortLabel: "Akun" },
     { key: "settings", label: "Pengaturan", shortLabel: "Setelan" },
@@ -122,7 +120,7 @@ export function App() {
 
   function renderNavIcon(key: PageKey, active: boolean) {
     if (key === "upload") return <UploadIcon filled={active} />;
-    if (key === "queue") return <QueueIcon filled={active} />;
+    if (key === "monitor") return <MonitorIcon filled={active} />;
     if (key === "history") return <HistoryIcon filled={active} />;
     if (key === "accounts") return <AccountsIcon filled={active} />;
     return <SettingsIcon filled={active} />;
@@ -200,9 +198,10 @@ export function App() {
           />
         ) : null}
 
-        {page === "queue" ? (
-          <ClippingQueuePage
-            onGoToUpload={() => setPage("upload")}
+        {page === "monitor" ? (
+          <LiveMonitorPage
+            settings={settings}
+            onSettingsSaved={setSettings}
             onNotify={notify}
           />
         ) : null}
@@ -230,7 +229,6 @@ export function App() {
             settings={settings}
             passwordProtected={passwordProtected}
             workerTokenConfigured={workerTokenConfigured}
-            workers={workers}
             projectsDir={projectsDir}
             localAvailable={localAvailable}
             onSettingsSaved={setSettings}
