@@ -1,0 +1,42 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets, local databases, and runtime uploads (NEVER commit)
+.env
+.env.local
+.env.worker
+*.db
+*.sqlite
+*.sqlite3
+publisher-web/data/
+
+# Node & build outputs
+node_modules/
+**/node_modules/
+publisher-web/frontend/dist/
+remotion-studio/out/
+remotion-studio/build/
+
+# Heavy local media projects & third-party cloned repositories
+projects/
+Asset Edit/
+clips-studio/
+ai-clipping-skill/
+remotion-studio/public/clips/
+remotion-studio/public/assets/**/*.mp4
+remotion-studio/public/assets/**/*.mp3
+remotion-studio/public/assets/**/*.wav
+remotion-studio/public/assets/**/*.gif
+remotion-studio/public/assets/**/*.jpg
+remotion-studio/public/assets/**/*.png
+references/tiktok-style/*.mp4
+references/tiktok-style/*.jpg
+references/tiktok-style/*.png
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log

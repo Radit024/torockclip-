@@ -1,0 +1,4 @@
+# Contoh konfigurasi Caddy di VPS untuk HTTPS otomatis (ganti dengan subdomain Anda)
+api.domainkamu.com {
+    reverse_proxy 127.0.0.1:8787
+}

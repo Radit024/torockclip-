@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "description": "Preset style clipping edit berdasarkan analisis 7 video TikTok @nyomanagas & @wielino",
+  "source_videos_dir": "D:\\Autoclip\\references\\tiktok-style",
+  "presets": {
+    "nyoman_reaction": {
+      "label": "Nyoman Agas — Reaction & Meme-Cut",
+      "best_for": ["reaction", "commentary", "livestream_chat", "vtuber_clip", "podcast_banter"],
+      "duration_sec": { "min": 45, "target": 95, "max": 155 },
+      "pacing": {
+        "target_cuts_per_min": 16,
+        "avg_shot_sec": 3.5,
+        "max_silence_sec": 0.25,
+        "cold_open_hook_sec": 2.5
+      },
+      "framing": {
+        "default_layout": "split_50_50_content_top",
+        "allowed_layouts": [
+          "split_50_50_content_top",
+          "blur_fill_16_9",
+          "facecam_closeup",
+          "content_full_pip_box_top_right",
+          "chat_spotlight_blur",
+          "fullscreen_meme_cutaway"
+        ]
+      },
+      "captions": {
+        "position": "middle",
+        "face_safe_adaptive_y": {
+          "split_duo": 50,
+          "blur_fill": 70.5,
+          "closeup": 69,
+          "chat_spotlight": 60,
+          "max_y_above_tiktok_ui": 73
+        },
+        "uppercase": false,
+        "italic": false,
+        "words_per_burst": [1, 3],
+        "hook_banner_enabled": false,
+        "show_progress_bar": false,
+        "speaker_styles": {
+          "host": { "fill": "#FFFFFF", "stroke": "#000000", "glow": "rgba(0,0,0,0.85)" },
+          "subject_primary": { "fill": "#FFFFFF", "stroke": "#2B0000", "glow": "#FF2A55" },
+          "subject_secondary": { "fill": "#FFFFFF", "stroke": "#001F2B", "glow": "#00D4FF" }
+        }
+      },
+      "audio": {
+        "target_lufs": -16.5,
+        "bgm_mode": "dynamic_mood_switch",
+        "punchline_bgm_drop_sec": 0.4,
+        "banned_stale_sfx": ["mongraal_shing_shing_shing", "eric_andre_well_be_right_back"],
+        "preferred_sfx": ["whoosh", "vine_boom", "pop", "paper_tear", "buzzer_lie", "wet_fart", "record_stop"]
+      },
+      "clips_json_style_fallback": {
+        "accent": "#FFFFFF",
+        "uppercase": false,
+        "position": "middle",
+        "progress_bar": false,
+        "words_per_line": 3
+      }
+    },
+    "wielino_gaming": {
+      "label": "Wielino — Gaming Chaos & Mabar Highlight",
+      "best_for": ["gaming_highlight", "mabar_chaos", "funny_fail", "voice_chat_comedy"],
+      "duration_sec": { "min": 35, "target": 60, "max": 85 },
+      "pacing": {
+        "target_cuts_per_min": 8,
+        "avg_shot_sec": 6.0,
+        "max_silence_sec": 0.2,
+        "cold_open_hook_sec": 2.0
+      },
+      "framing": {
+        "default_layout": "split_50_50_facecam_top",
+        "allowed_layouts": [
+          "split_50_50_facecam_top",
+          "gameplay_full",
+          "gameplay_full_facecam_circle_center",
+          "facecam_outro_gag"
+        ]
+      },
+      "captions": {
+        "position": "middle",
+        "y_percent": 50,
+        "uppercase": true,
+        "italic": true,
+        "words_per_burst": [1, 3],
+        "hook_banner_enabled": false,
+        "show_progress_bar": false,
+        "speaker_styles": {
+          "host": { "fill": "#FFFFFF", "stroke": "#0A1A3A", "glow": "#38BDF8" },
+          "friend_1": { "fill": "#FFFFFF", "stroke": "#0B2914", "glow": "#4ADE80" },
+          "friend_2": { "fill": "#FFFFFF", "stroke": "#3B0A0A", "glow": "#FB7185" },
+          "live_chat": { "fill": "#FFFFFF", "stroke": "#000000", "glow": "#A855F7" }
+        }
+      },
+      "audio": {
+        "target_lufs": -14.0,
+        "bgm_mode": "upbeat_chaos_to_lullaby_gag",
+        "preferred_sfx": ["cartoon_crash", "scream_echo", "laugh_track_short", "whoosh", "record_stop"]
+      },
+      "clips_json_style_fallback": {
+        "accent": "#38BDF8",
+        "uppercase": true,
+        "position": "middle",
+        "progress_bar": false,
+        "words_per_line": 3
+      }
+    },
+    "wielino_fastcut": {
+      "label": "Wielino — Hyper-Cut Commentary / Showcase",
+      "best_for": ["game_showcase", "storytelling_fast", "product_promo", "qa_chat_reply"],
+      "duration_sec": { "min": 55, "target": 110, "max": 145 },
+      "pacing": {
+        "target_cuts_per_min": 30,
+        "avg_shot_sec": 1.9,
+        "max_silence_sec": 0.15,
+        "cold_open_hook_sec": 2.0
+      },
+      "framing": {
+        "default_layout": "blur_fill_16_9",
+        "allowed_layouts": [
+          "blur_fill_16_9",
+          "vertical_gameplay_facecam_circle_left",
+          "qa_bubble_bw_blur",
+          "fullscreen_meme_cutaway"
+        ]
+      },
+      "captions": {
+        "position": "middle",
+        "y_percent": 42,
+        "uppercase": true,
+        "italic": true,
+        "words_per_burst": [1, 3],
+        "hook_banner_enabled": false,
+        "show_progress_bar": false,
+        "speaker_styles": {
+          "host": { "fill": "#FFFFFF", "stroke": "#0B1D42", "glow": "#3B82F6" }
+        }
+      },
+      "audio": {
+        "target_lufs": -15.0,
+        "bgm_mode": "continuous_upbeat_quirky",
+        "preferred_sfx": ["pop", "ding", "whoosh", "anime_react", "explosion_impact"]
+      },
+      "clips_json_style_fallback": {
+        "accent": "#60A5FA",
+        "uppercase": true,
+        "position": "middle",
+        "progress_bar": false,
+        "words_per_line": 3
+      }
+    }
+  }
+}

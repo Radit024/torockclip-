@@ -1,0 +1,221 @@
+{
+  "version": 3,
+  "notes": "Aset SFX, BGM, & Meme lokal (termasuk dari D:\\Autoclip\\Asset Edit)",
+  "memes": [
+    {
+      "id": "neuron_activation",
+      "path": "assets/memes/neuron_activation.jpg",
+      "mediaType": "image",
+      "use": "Neuron Activation monyet — momen sadar/tertarik/ide brilian"
+    },
+    {
+      "id": "bocchi_ada_ada_saja",
+      "path": "assets/memes/bocchi_ada_ada_saja.jpg",
+      "mediaType": "image",
+      "use": "Bocchi 'ADA ADA SAJA' — reaksi heran/pasrah lihat kelakuan absurd"
+    },
+    {
+      "id": "sleeping_fish",
+      "path": "assets/memes/sleeping_fish.gif",
+      "mediaType": "gif",
+      "use": "Ikan tidur Zzz di kasur pink — efek ngantuk / microsleep"
+    },
+    {
+      "id": "lie_detector",
+      "path": "assets/memes/lie_detector.mp4",
+      "mediaType": "video",
+      "use": "Lie Detector TRUTH->LIE — saat host ngeles/bohong ('bukan saya', 'gak lihat apapun')"
+    },
+    {
+      "id": "explosion",
+      "path": "assets/memes/explosion.mp4",
+      "mediaType": "video",
+      "use": "Ledakan nuklir/bom — tabrakan parah, mobil hancur, atau tembakan shotgun"
+    },
+    {
+      "id": "spongebob_transition",
+      "path": "assets/memes/spongebob_transition.mp4",
+      "mediaType": "video",
+      "use": "Transisi bunga SpongeBob"
+    },
+    {
+      "id": "timecard_meanwhile",
+      "path": "assets/memes/timecard_meanwhile.mp4",
+      "mediaType": "video",
+      "use": "Time card SpongeBob: MEANWHILE..."
+    },
+    {
+      "id": "timecard_much_later",
+      "path": "assets/memes/timecard_much_later.mp4",
+      "mediaType": "video",
+      "use": "Time card SpongeBob: MUCH, MUCH, MUCH LATER"
+    },
+    {
+      "id": "timecard_day_two",
+      "path": "assets/memes/timecard_day_two.mp4",
+      "mediaType": "video",
+      "use": "Time card SpongeBob: DAY TWO"
+    },
+    {
+      "id": "timecard_old_narrator",
+      "path": "assets/memes/timecard_old_narrator.mp4",
+      "mediaType": "video",
+      "use": "Time card SpongeBob: Old Narrator Got Tired of Waiting"
+    },
+    {
+      "id": "squidward_bawang",
+      "path": "assets/memes/squidward_bawang.mp4",
+      "mediaType": "video",
+      "use": "Squidward menangis 'Siapa yang meninggalkan bawang disini'"
+    }
+  ],
+  "sfx": [
+    {
+      "id": "vine_boom",
+      "path": "assets/sfx/vine_boom.wav",
+      "use": "punchline / absurd twist / konspirasi"
+    },
+    {
+      "id": "whoosh",
+      "path": "assets/sfx/whoosh.wav",
+      "use": "transisi zoom / ganti kamera / layout morph"
+    },
+    {
+      "id": "pop",
+      "path": "assets/sfx/pop.wav",
+      "use": "bubble chat / komentar spotlight / panah merah"
+    },
+    {
+      "id": "record_stop",
+      "path": "assets/sfx/record_stop.wav",
+      "use": "potong BGM mendadak sebelum punchline"
+    },
+    {
+      "id": "a_mimir",
+      "path": "assets/sfx/a_mimir.mp3",
+      "use": "SFX ngantuk / tidur"
+    },
+    {
+      "id": "akan_saya_lawan",
+      "path": "assets/sfx/akan_saya_lawan.mp3",
+      "use": "SFX 'Akan saya lawan!'"
+    },
+    {
+      "id": "batman_transition",
+      "path": "assets/sfx/batman_transition.mp3",
+      "use": "SFX transisi Batman"
+    },
+    {
+      "id": "cs_enemy_spotted",
+      "path": "assets/sfx/cs_enemy_spotted.mp3",
+      "use": "CS radio 'Enemy spotted'"
+    },
+    {
+      "id": "cs_ok_lets_go",
+      "path": "assets/sfx/cs_ok_lets_go.mp3",
+      "use": "CS radio 'OK let's go'"
+    },
+    {
+      "id": "discord_ping",
+      "path": "assets/sfx/discord_ping.mp3",
+      "use": "Notifikasi Discord — cocok untuk chat spotlight"
+    },
+    {
+      "id": "discord_join",
+      "path": "assets/sfx/discord_join.mp3",
+      "use": "Discord join/leave"
+    },
+    {
+      "id": "get_out_fast",
+      "path": "assets/sfx/get_out_fast.mp3",
+      "use": "GET OUT speed up"
+    },
+    {
+      "id": "antek_asing",
+      "path": "assets/sfx/antek_asing.mp3",
+      "use": "Meme Prabowo 'Hey antek-antek asing'"
+    },
+    {
+      "id": "jokowi_basuki",
+      "path": "assets/sfx/jokowi_basuki.mp3",
+      "use": "Meme Jokowi & Basuki"
+    },
+    {
+      "id": "metal_pipe",
+      "path": "assets/sfx/metal_pipe.mp3",
+      "use": "Metal pipe clang — tabrakan / penyok / jatuh"
+    },
+    {
+      "id": "neuron_activation",
+      "path": "assets/sfx/neuron_activation.mp3",
+      "use": "SFX Neuron Activation"
+    },
+    {
+      "id": "pop_cute",
+      "path": "assets/sfx/pop_cute.mp3",
+      "use": "Pop cute SFX"
+    },
+    {
+      "id": "prikitiw",
+      "path": "assets/sfx/prikitiw.mp3",
+      "use": "SFX Prikitiw"
+    },
+    {
+      "id": "punch_impact",
+      "path": "assets/sfx/punch_impact.mp3",
+      "use": "Punch impact SFX"
+    },
+    {
+      "id": "gak_pake_dollar",
+      "path": "assets/sfx/gak_pake_dollar.mp3",
+      "use": "Meme 'Rakyat di desa gak pake dollar kok' — momen bahas kurs rupiah/dollar"
+    },
+    {
+      "id": "spongebob_fail",
+      "path": "assets/sfx/spongebob_fail.mp3",
+      "use": "SpongeBob fail trombone — momen gagal / tas hilang / nabrak"
+    },
+    {
+      "id": "tuco_get_out",
+      "path": "assets/sfx/tuco_get_out.mp3",
+      "use": "Tuco 'GET OUT!'"
+    },
+    {
+      "id": "undertaker_bell",
+      "path": "assets/sfx/undertaker_bell.mp3",
+      "use": "Undertaker bell — momen horor / psycho / bencana"
+    },
+    {
+      "id": "wiwok_detok",
+      "path": "assets/sfx/wiwok_detok.mp3",
+      "use": "Meme Wiwok Detok"
+    },
+    {
+      "id": "undertale_alert",
+      "path": "assets/sfx/undertale_alert.mp3",
+      "use": "Undertale alert SFX"
+    }
+  ],
+  "bgm": [
+    {
+      "id": "banter_quirky",
+      "path": "assets/bgm/banter_quirky.wav",
+      "use": "obrolan santai / setup komedi"
+    },
+    {
+      "id": "conspiracy_drone",
+      "path": "assets/bgm/conspiracy_drone.wav",
+      "use": "plot twist serius / momen 'WADUH BERAT'"
+    },
+    {
+      "id": "persona5_heist",
+      "path": "assets/bgm/persona5_heist.mp3",
+      "use": "Persona 5 OST stylish BGM — cocok untuk GTA 6 heist/banter"
+    },
+    {
+      "id": "buwung_puyuh",
+      "path": "assets/bgm/buwung_puyuh.mp3",
+      "use": "BGM/meme Buwung Puyuh"
+    }
+  ]
+}
