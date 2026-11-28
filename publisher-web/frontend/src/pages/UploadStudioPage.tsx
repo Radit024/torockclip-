@@ -16,6 +16,15 @@ function formatDuration(sec: number | null): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function formatPlatformTags(platforms: string[]): string {
+  const map: Record<string, string> = {
+    tiktok: "TikTok",
+    instagram: "IG",
+    youtube: "YT",
+  };
+  return platforms.map((p) => map[p.toLowerCase()] || p).join(", ");
+}
+
 interface UploadStudioPageProps {
   accounts: AccountProfile[];
   settings: AppSettings | null;
@@ -692,7 +701,7 @@ export function UploadStudioPage({
                             state="published"
                             customLabel={
                               clip.uploaded_platforms.length > 0
-                                ? `Sudah upload: ${clip.uploaded_platforms.join(", ")}`
+                                ? `Sudah upload · ${formatPlatformTags(clip.uploaded_platforms)}`
                                 : "Sudah upload"
                             }
                           />
@@ -701,7 +710,7 @@ export function UploadStudioPage({
                         <div style={{ marginTop: 4 }}>
                           <StatusIndicator
                             state="scheduled"
-                            customLabel={`Terjadwal: ${clip.scheduled_platforms.join(", ")}`}
+                            customLabel={`Terjadwal · ${formatPlatformTags(clip.scheduled_platforms)}`}
                           />
                         </div>
                       ) : null}
