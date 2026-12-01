@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "description": "Daftar handle resmi kreator per platform untuk tagging otomatis di caption TikTok, Instagram Reels, dan YouTube Shorts.",
+  "creators": [
+    {
+      "name": "Tara Arts Game Indonesia",
+      "aliases": [
+        "tara arts",
+        "tara arts game indonesia",
+        "taraarts",
+        "diwantara"
+      ],
+      "handles": {
+        "instagram": "@diwantaraanugrah",
+        "tiktok": "@diwantara_anugrah",
+        "youtube": "@taraartsgameindonesia"
+      }
+    },
+    {
+      "name": "Gema Show Indo",
+      "aliases": [
+        "gema show indo",
+        "gemashowindo",
+        "gema",
+        "mister funtastic"
+      ],
+      "handles": {
+        "instagram": "@mister_funtastic",
+        "tiktok": "@gemashowindo",
+        "youtube": "@GemaShowIndo"
+      }
+    },
+    {
+      "name": "Windah Basudara",
+      "aliases": [
+        "windah basudara",
+        "windah",
+        "brando"
+      ],
+      "handles": {
+        "instagram": "@windahbasudara",
+        "tiktok": "@windahbasudara14_",
+        "youtube": "@WindahBasudara"
+      }
+    }
+  ]
+}

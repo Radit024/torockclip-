@@ -9,11 +9,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .antislop_copy import adapt_caption_handles_for_platform, resolve_creator_handle
 from .config import PROJECTS_DIR, UPLOAD_DIR, ensure_dirs
 
 
+def _resolve_platform_handles(channel: str) -> dict[str, str]:
+    handles: dict[str, str] = {}
+    for plat in ("tiktok", "instagram", "youtube"):
+        h = resolve_creator_handle(channel=channel, platform=plat)
+        if h:
+            handles[plat] = h
+    return handles
+
+
 def _parse_captions_md(md_path: Path) -> dict[str, dict[str, str]]:
-    """Parse captions.md untuk memetakan nama file video ke judul & caption siap pakai."""
+    """Parse captions.md untuk memetakan nama file video ke judul & caption per platform."""
     if not md_path.is_file():
         return {}
     text = md_path.read_text(encoding="utf-8", errors="replace")
@@ -23,13 +33,47 @@ def _parse_captions_md(md_path: Path) -> dict[str, dict[str, str]]:
         video_m = re.search(r"\*\*Video:\*\*\s*`([^`]+)`", sec)
         if not video_m:
             continue
-        video_file = video_m.group(1).strip()
+        video_file = Path(video_m.group(1).strip()).name
         title_m = re.search(r"\*\*Judul[^*]*:\*\*\s*\n`([^`]+)`", sec)
-        caption_m = re.search(r"```(?:\w+)?\n([\s\S]*?)```", sec)
         heading = sec.splitlines()[0].strip() if sec.splitlines() else ""
+
+        shared_caption = ""
+        tiktok_caption = ""
+        instagram_caption = ""
+        youtube_caption = ""
+
+        for m in re.finditer(
+            r"(?:\*\*([^*]+?):?\*\*|###\s+([^\n]+))\s*\n+```(?:\w+)?\n([\s\S]*?)```",
+            sec,
+        ):
+            label = (m.group(1) or m.group(2) or "").strip().lower()
+            body = m.group(3).strip()
+            if not body:
+                continue
+            has_tt = "tiktok" in label
+            has_ig = "instagram" in label or "reels" in label or re.search(r"\big\b", label) is not None
+            has_yt = "youtube" in label or "shorts" in label
+            if has_tt and not has_ig and not has_yt:
+                tiktok_caption = body
+            elif has_ig and not has_tt and not has_yt:
+                instagram_caption = body
+            elif has_yt and not has_tt and not has_ig:
+                youtube_caption = body
+            elif not shared_caption:
+                shared_caption = body
+
+        if not shared_caption and not tiktok_caption and not instagram_caption and not youtube_caption:
+            first_m = re.search(r"```(?:\w+)?\n([\s\S]*?)```", sec)
+            if first_m:
+                shared_caption = first_m.group(1).strip()
+
+        base_caption = shared_caption or tiktok_caption or instagram_caption or youtube_caption
         mapping[video_file] = {
             "title": (title_m.group(1).strip() if title_m else heading),
-            "caption": (caption_m.group(1).strip() if caption_m else ""),
+            "caption": base_caption,
+            "tiktok_caption": tiktok_caption or adapt_caption_handles_for_platform(base_caption, "tiktok"),
+            "instagram_caption": instagram_caption or adapt_caption_handles_for_platform(base_caption, "instagram"),
+            "youtube_caption": youtube_caption or adapt_caption_handles_for_platform(base_caption, "youtube"),
         }
     return mapping
 
@@ -136,6 +180,9 @@ def list_local_clips() -> list[dict[str, Any]]:
             or _human_title_from_filename(mp4.name)
         )
         caption = meta_md.get("caption") or ""
+        tiktok_caption = meta_md.get("tiktok_caption") or caption
+        instagram_caption = meta_md.get("instagram_caption") or caption
+        youtube_caption = meta_md.get("youtube_caption") or caption
 
         items.append(
             {
@@ -153,6 +200,10 @@ def list_local_clips() -> list[dict[str, Any]]:
                 ).isoformat(),
                 "title": title,
                 "caption": caption,
+                "tiktok_caption": tiktok_caption,
+                "instagram_caption": instagram_caption,
+                "youtube_caption": youtube_caption,
+                "creator_handles": _resolve_platform_handles(channel_name),
                 "video_url": f"/api/media/local?path={urllib.parse.quote(rel)}",
                 "cover_url": (
                     f"/api/media/local?path={urllib.parse.quote(cover_rel)}"
@@ -205,6 +256,10 @@ def list_uploaded_clips() -> list[dict[str, Any]]:
                 "title": str(meta.get("title") or "").strip()
                 or _human_title_from_filename(mp4.name),
                 "caption": str(meta.get("caption") or "").strip(),
+                "tiktok_caption": str(meta.get("tiktok_caption") or meta.get("caption") or "").strip(),
+                "instagram_caption": str(meta.get("instagram_caption") or meta.get("caption") or "").strip(),
+                "youtube_caption": str(meta.get("youtube_caption") or meta.get("caption") or "").strip(),
+                "creator_handles": _resolve_platform_handles(channel_name),
                 "video_url": f"/api/media/upload/{urllib.parse.quote(mp4.name)}",
                 "cover_url": (
                     f"/api/media/upload/{urllib.parse.quote(cover.name)}"

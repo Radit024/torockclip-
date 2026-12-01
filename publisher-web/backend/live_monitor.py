@@ -78,7 +78,9 @@ def resolve_youtube_channel(raw_input: str) -> dict[str, str]:
     for pattern in (
         r'"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
         r'"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
+        r'"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
         r'<meta\s+itemprop="identifier"\s+content="(UC[A-Za-z0-9_-]{22})"',
+        r'<meta\s+itemprop="channelId"\s+content="(UC[A-Za-z0-9_-]{22})"',
         r'https://www\.youtube\.com/channel/(UC[A-Za-z0-9_-]{22})',
     ):
         m = re.search(pattern, page)
@@ -95,6 +97,13 @@ def resolve_youtube_channel(raw_input: str) -> dict[str, str]:
         raise MonitorError(
             "Channel YouTube tidak ditemukan. Gunakan link seperti https://www.youtube.com/@NamaChannel atau Channel ID (UC...)."
         )
+
+    # Jika input berupa tautan video/VOD, ambil halaman channel resminya agar nama & handle akurat
+    if "/watch" in target_url.lower() or "youtu.be/" in target_url.lower() or "/live/" in target_url.lower() or "/shorts/" in target_url.lower():
+        try:
+            page = _fetch_text(f"https://www.youtube.com/channel/{channel_id}", timeout=15)
+        except MonitorError:
+            pass
 
     name = ""
     for pattern in (

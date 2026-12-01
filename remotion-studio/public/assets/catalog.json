@@ -198,6 +198,13 @@
   ],
   "bgm": [
     {
+      "id": "iwatodai_dorm_reload",
+      "path": "assets/bgm/iwatodai_dorm_reload.mp3",
+      "default": true,
+      "source": "https://youtu.be/NYilJyK7JTc",
+      "use": "DEFAULT BGM WAJIB untuk semua klip — Iwatodai Dorm (Reload Instrumental), volume default -40 dB (gain 0.01) di bawah dialog"
+    },
+    {
       "id": "banter_quirky",
       "path": "assets/bgm/banter_quirky.wav",
       "use": "obrolan santai / setup komedi"

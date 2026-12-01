@@ -1,0 +1,52 @@
+{
+  "campaign_id": "cmp_44771b76c8",
+  "slug": "windah-gtavi",
+  "name": "Windah GTA VI (Motion Klip)",
+  "source_channel_url": "https://www.youtube.com/@WindahBasudara",
+  "source_handle": "@windahbasudara14_",
+  "source_handles_by_platform": {
+    "tiktok": "@windahbasudara14_",
+    "instagram": "@windahbasudara",
+    "youtube": "@WindahBasudara"
+  },
+  "discord_server_tag": "MKLP",
+  "required_hashtags_ordered": [
+    "#windahbasudara",
+    "#GTAVI",
+    "#windahGTAVI",
+    "#motionklip",
+    "#ezklip"
+  ],
+  "required_hashtags_string": "#windahbasudara #GTAVI #windahGTAVI #motionklip #ezklip",
+  "payout": {
+    "cpm_idr": 6000,
+    "rate_text": "Rp 30.000 per 5.000 views",
+    "min_views": 5000,
+    "max_claim_views": 50000,
+    "max_payout_idr": 300000,
+    "methods": ["Gopay", "DANA"]
+  },
+  "assets": {
+    "watermark_png": "D:\\Autoclip\\campaigns\\windah-gtavi\\assets\\watermark\\Watermark New Model MotionKlip.png",
+    "channel_watermark_png": "D:\\Autoclip\\remotion-studio\\public\\assets\\branding\\watermark_color.png",
+    "outro_video": "D:\\Autoclip\\campaigns\\windah-gtavi\\assets\\outro-3s\\GTAVI_OutroVideo.mov",
+    "charts_dir": "D:\\Autoclip\\campaigns\\windah-gtavi\\assets\\charts",
+    "watermark_guide_video": "D:\\Autoclip\\campaigns\\windah-gtavi\\guide\\watermark-guide.mp4"
+  },
+  "channel_watermark": {
+    "mode": "off",
+    "opacity": 0.38,
+    "size_px": 116,
+    "interval_seconds": 13,
+    "apply_on_outro": false
+  },
+  "watermark_placement": {
+    "canvas_width": 1080,
+    "canvas_height": 1920,
+    "width_scale": 0.74,
+    "horizontal_align": "center",
+    "target_y_ratio": 0.86,
+    "bottom_margin_px": 140,
+    "subtitle_safe_max_y_ratio": 0.56
+  }
+}

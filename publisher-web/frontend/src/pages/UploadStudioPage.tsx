@@ -2,7 +2,24 @@ import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState
 import { AccountProfile, api, ApiError, AppSettings, ClipItem } from "../api/client";
 import { StatusIndicator } from "../components/StatusIndicator";
 import { RefreshIcon, UploadIcon } from "../components/Icons";
-import { auditCaption, buildAntislopDraft, cleanCaptionAntislop } from "../utils/antislopCopy";
+import {
+  auditCaption,
+  auditShortsTitle,
+  buildAntislopDraft,
+  CaptionPlatform,
+  cleanCaptionAntislop,
+} from "../utils/antislopCopy";
+import {
+  buildPrimeSlotsForDay,
+  findNextRecommendedSlot,
+  formatDayOffsetShort,
+  formatScheduleSummary,
+  getPlatformProfileLabel,
+  getTargetDate,
+  isWeekendDay,
+  ResolvedPrimeSlot,
+  resolvePlatformProfile,
+} from "../utils/primetime";
 
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 MB";
@@ -29,7 +46,9 @@ interface UploadStudioPageProps {
   accounts: AccountProfile[];
   settings: AppSettings | null;
   maxUploadMb: number;
+  vpsPushReady: boolean;
   onGoToAccounts: () => void;
+  onGoToSettings: () => void;
   onPublished: () => void;
   onNotify: (text: string, tone: "success" | "error" | "info") => void;
 }
@@ -38,7 +57,9 @@ export function UploadStudioPage({
   accounts,
   settings,
   maxUploadMb,
+  vpsPushReady,
   onGoToAccounts,
+  onGoToSettings,
   onPublished,
   onNotify,
 }: UploadStudioPageProps) {
@@ -47,6 +68,7 @@ export function UploadStudioPage({
   const [channelFilter, setChannelFilter] = useState<string>("all");
   const [manualUploadChannel, setManualUploadChannel] = useState("");
   const [markingClip, setMarkingClip] = useState(false);
+  const [pushingToVps, setPushingToVps] = useState(false);
 
   const [localAvailable, setLocalAvailable] = useState(true);
   const [localClips, setLocalClips] = useState<ClipItem[]>([]);
@@ -68,10 +90,17 @@ export function UploadStudioPage({
   const [customPerPlatform, setCustomPerPlatform] = useState(false);
   const [tiktokCaption, setTiktokCaption] = useState("");
   const [instagramCaption, setInstagramCaption] = useState("");
+  const [youtubeCaption, setYoutubeCaption] = useState("");
   const [firstComment, setFirstComment] = useState("");
 
   const [scheduleMode, setScheduleMode] = useState<"now" | "later">("now");
   const [scheduledFor, setScheduledFor] = useState("");
+  const [primeDayOffset, setPrimeDayOffset] = useState<number>(() => {
+    const todaySlots = buildPrimeSlotsForDay(0, ["tiktok", "instagram"], []);
+    return todaySlots.some((slot) => !slot.isPast) ? 0 : 1;
+  });
+  const [scheduledIsoList, setScheduledIsoList] = useState<string[]>([]);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   const [tiktokPrivacy, setTiktokPrivacy] = useState("PUBLIC_TO_EVERYONE");
   const [allowComment, setAllowComment] = useState(true);
@@ -112,7 +141,19 @@ export function UploadStudioPage({
       if (selectedClip) {
         const refreshed = allReturned.find((c) => c.id === selectedClip.id);
         if (refreshed) {
-          setSelectedClip(refreshed);
+          const captionsChanged =
+            refreshed.caption !== selectedClip.caption ||
+            refreshed.tiktok_caption !== selectedClip.tiktok_caption ||
+            refreshed.instagram_caption !== selectedClip.instagram_caption ||
+            refreshed.youtube_caption !== selectedClip.youtube_caption ||
+            refreshed.title !== selectedClip.title;
+          if (captionsChanged) {
+            applyClipSelection(refreshed);
+          } else {
+            setSelectedClip(refreshed);
+          }
+        } else if (allReturned.length > 0) {
+          applyClipSelection(allReturned[0]);
         }
       } else {
         const firstClip = res.local_clips[0] || res.uploaded_clips[0] || null;
@@ -131,8 +172,23 @@ export function UploadStudioPage({
     }
   }
 
+  async function loadScheduledJobs() {
+    try {
+      const res = await api.listJobs({ state: "scheduled" });
+      const timestamps = res.jobs
+        .map((job) => job.scheduled_for)
+        .filter((iso): iso is string => Boolean(iso));
+      setScheduledIsoList(timestamps);
+    } catch {
+      // Non-blocking: jadwal primetime tetap bisa dipilih meski antrean gagal dibaca.
+    }
+  }
+
   useEffect(() => {
     loadClips();
+    loadScheduledJobs();
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -140,16 +196,42 @@ export function UploadStudioPage({
     setSelectedClip(clip);
     setTitle(cleanCaptionAntislop(clip.title || clip.filename));
     const defaultTags = settings?.default_hashtags?.trim() || "";
+    const handles = clip.creator_handles || {};
+    const draftFor = (plat?: CaptionPlatform) =>
+      buildAntislopDraft({
+        title: clip.title || clip.filename,
+        channel: clip.channel,
+        creatorHandle: plat ? handles[plat] : handles.tiktok || handles.instagram || handles.youtube,
+        defaultHashtags: defaultTags,
+        platform: plat,
+      });
+
     const nextCaption = clip.caption
       ? cleanCaptionAntislop(clip.caption)
-      : buildAntislopDraft({
-          title: clip.title || clip.filename,
-          channel: clip.channel,
-          defaultHashtags: defaultTags,
-        });
+      : draftFor();
+    const nextTiktok = clip.tiktok_caption
+      ? cleanCaptionAntislop(clip.tiktok_caption, "tiktok")
+      : clip.caption
+      ? cleanCaptionAntislop(nextCaption, "tiktok")
+      : draftFor("tiktok");
+    const nextInstagram = clip.instagram_caption
+      ? cleanCaptionAntislop(clip.instagram_caption, "instagram")
+      : clip.caption
+      ? cleanCaptionAntislop(nextCaption, "instagram")
+      : draftFor("instagram");
+    const nextYoutube = clip.youtube_caption
+      ? cleanCaptionAntislop(clip.youtube_caption, "youtube")
+      : clip.caption
+      ? cleanCaptionAntislop(nextCaption, "youtube")
+      : draftFor("youtube");
+
+    const hasPlatformVariants =
+      nextTiktok !== nextInstagram || nextTiktok !== nextYoutube || nextInstagram !== nextYoutube;
     setCaption(nextCaption);
-    setTiktokCaption(nextCaption);
-    setInstagramCaption(nextCaption);
+    setTiktokCaption(nextTiktok);
+    setInstagramCaption(nextInstagram);
+    setYoutubeCaption(nextYoutube);
+    setCustomPerPlatform(hasPlatformVariants);
     setFormError("");
   }
 
@@ -293,15 +375,110 @@ export function UploadStudioPage({
     }
   }
 
+  async function handlePushClipToVps(clip: ClipItem) {
+    if (!vpsPushReady) {
+      onNotify("Isi URL Backend VPS di menu Pengaturan terlebih dahulu", "info");
+      onGoToSettings();
+      return;
+    }
+    setPushingToVps(true);
+    try {
+      await api.pushClipToVps({
+        source_type: clip.source_type,
+        rel_path: clip.rel_path,
+        cover_rel_path: clip.cover_rel_path,
+        title: title.trim() || clip.title,
+        caption: caption.trim() || clip.caption,
+        tiktok_caption: customPerPlatform
+          ? tiktokCaption.trim()
+          : (clip.tiktok_caption || caption.trim()),
+        instagram_caption: customPerPlatform
+          ? instagramCaption.trim()
+          : (clip.instagram_caption || caption.trim()),
+        youtube_caption: customPerPlatform
+          ? youtubeCaption.trim()
+          : (clip.youtube_caption || caption.trim()),
+        channel: clip.channel,
+      });
+      onNotify("Klip terkirim ke VPS, siap di-upload dari mana saja", "success");
+    } catch (err) {
+      onNotify(
+        err instanceof ApiError ? err.message : "Gagal mengirim klip ke server VPS",
+        "error"
+      );
+    } finally {
+      setPushingToVps(false);
+    }
+  }
+
   const selectedAccounts = useMemo(
     () => accounts.filter((a) => selectedAccountIds.includes(a.id)),
     [accounts, selectedAccountIds]
   );
 
   const supportsFirstComment = selectedAccounts.some((a) => a.provider === "uploadpost");
-  const mainCaptionIssues = useMemo(() => auditCaption(caption), [caption]);
-  const tiktokCaptionIssues = useMemo(() => auditCaption(tiktokCaption), [tiktokCaption]);
-  const instagramCaptionIssues = useMemo(() => auditCaption(instagramCaption), [instagramCaption]);
+  const singleSelectedPlatform: CaptionPlatform | undefined =
+    platforms.length === 1 &&
+    (platforms[0] === "tiktok" || platforms[0] === "instagram" || platforms[0] === "youtube")
+      ? platforms[0]
+      : undefined;
+  const shortsTitleIssue = useMemo(
+    () => (platforms.includes("youtube") ? auditShortsTitle(title) : null),
+    [platforms, title]
+  );
+  const mainCaptionIssues = useMemo(
+    () => auditCaption(caption, singleSelectedPlatform),
+    [caption, singleSelectedPlatform]
+  );
+  const tiktokCaptionIssues = useMemo(() => auditCaption(tiktokCaption, "tiktok"), [tiktokCaption]);
+  const instagramCaptionIssues = useMemo(
+    () => auditCaption(instagramCaption, "instagram"),
+    [instagramCaption]
+  );
+  const youtubeCaptionIssues = useMemo(() => auditCaption(youtubeCaption, "youtube"), [youtubeCaption]);
+
+  function handleToggleCustomPerPlatform(checked: boolean) {
+    setCustomPerPlatform(checked);
+    if (checked) {
+      if (!tiktokCaption.trim() && caption.trim()) setTiktokCaption(cleanCaptionAntislop(caption, "tiktok"));
+      if (!instagramCaption.trim() && caption.trim()) setInstagramCaption(cleanCaptionAntislop(caption, "instagram"));
+      if (!youtubeCaption.trim() && caption.trim()) setYoutubeCaption(cleanCaptionAntislop(caption, "youtube"));
+    }
+  }
+
+  function handleDraftAntislop() {
+    const handles = selectedClip?.creator_handles || {};
+    const baseTitle = title || selectedClip?.title || "";
+    const baseChannel = selectedClip?.channel;
+    const defaultTags = settings?.default_hashtags;
+    const tt = buildAntislopDraft({
+      title: baseTitle,
+      channel: baseChannel,
+      creatorHandle: handles.tiktok,
+      defaultHashtags: defaultTags,
+      platform: "tiktok",
+    });
+    const ig = buildAntislopDraft({
+      title: baseTitle,
+      channel: baseChannel,
+      creatorHandle: handles.instagram,
+      defaultHashtags: defaultTags,
+      platform: "instagram",
+    });
+    const yt = buildAntislopDraft({
+      title: baseTitle,
+      channel: baseChannel,
+      creatorHandle: handles.youtube,
+      defaultHashtags: defaultTags,
+      platform: "youtube",
+    });
+    setCaption(tt);
+    setTiktokCaption(tt);
+    setInstagramCaption(ig);
+    setYoutubeCaption(yt);
+    setCustomPerPlatform(true);
+    onNotify("Draft caption per platform dibuat", "info");
+  }
 
   async function handlePublish(e: FormEvent) {
     e.preventDefault();
@@ -347,6 +524,7 @@ export function UploadStudioPage({
         caption: caption.trim(),
         tiktok_caption: customPerPlatform ? tiktokCaption.trim() : caption.trim(),
         instagram_caption: customPerPlatform ? instagramCaption.trim() : caption.trim(),
+        youtube_caption: customPerPlatform ? youtubeCaption.trim() : caption.trim(),
         scheduled_for: isoSchedule,
         tiktok_privacy: tiktokPrivacy,
         tiktok_allow_comment: allowComment,
@@ -361,12 +539,14 @@ export function UploadStudioPage({
         onNotify("Pengiriman gagal, cek detail di Riwayat", "error");
       } else if (res.errors.length > 0) {
         onNotify("Sebagian akun berhasil dikirim, cek detail di Riwayat", "info");
+        loadScheduledJobs();
         onPublished();
       } else {
         onNotify(
           scheduleMode === "later" ? "Kiriman berhasil dijadwalkan" : "Kiriman sedang diproses ke platform",
           "success"
         );
+        loadScheduledJobs();
         onPublished();
       }
     } catch (err) {
@@ -380,19 +560,74 @@ export function UploadStudioPage({
     }
   }
 
+  const nowDate = useMemo(() => new Date(nowTick), [nowTick]);
+  const primeProfile = useMemo(() => resolvePlatformProfile(platforms), [platforms]);
+  const primeSlots = useMemo(
+    () => buildPrimeSlotsForDay(primeDayOffset, platforms, scheduledIsoList, nowDate),
+    [primeDayOffset, platforms, scheduledIsoList, nowDate]
+  );
+  const nextRecommendedSlot = useMemo(
+    () => findNextRecommendedSlot(platforms, scheduledIsoList, nowDate),
+    [platforms, scheduledIsoList, nowDate]
+  );
+  const primeDayIsWeekend = useMemo(
+    () => isWeekendDay(getTargetDate(primeDayOffset, nowDate)),
+    [primeDayOffset, nowDate]
+  );
+  const scheduleSummaryText = useMemo(() => formatScheduleSummary(scheduledFor), [scheduledFor]);
+
+  function handleSelectPrimeSlot(slot: ResolvedPrimeSlot) {
+    setScheduleMode("later");
+    setScheduledFor(slot.datetimeLocal);
+    setPrimeDayOffset(slot.dayOffset);
+    setFormError("");
+  }
+
+  function handleSelectNearestPrime() {
+    handleSelectPrimeSlot(nextRecommendedSlot);
+    onNotify(
+      `Jadwal diatur ke ${formatDayOffsetShort(nextRecommendedSlot.dayOffset)}, ${nextRecommendedSlot.timeText}`,
+      "info"
+    );
+  }
+
+  function handleActivateScheduleMode() {
+    setScheduleMode("later");
+    if (!scheduledFor) {
+      setScheduledFor(nextRecommendedSlot.datetimeLocal);
+      setPrimeDayOffset(nextRecommendedSlot.dayOffset);
+    }
+  }
+
+  const advancedSummary = useMemo(() => {
+    const enabled: string[] = [];
+    if (platforms.includes("tiktok")) {
+      if (allowComment) enabled.push("Komentar");
+      if (allowDuet) enabled.push("Duet");
+      if (allowStitch) enabled.push("Stitch");
+    }
+    if (platforms.includes("instagram") && shareToFeed) {
+      enabled.push("Feed IG");
+    }
+    if (supportsFirstComment && firstComment.trim()) {
+      enabled.push("Komentar pertama");
+    }
+    return enabled.length > 0 ? `${enabled.join(", ")} aktif` : "Semua opsi nonaktif";
+  }, [platforms, allowComment, allowDuet, allowStitch, shareToFeed, supportsFirstComment, firstComment]);
+
   return (
-    <div className="page-container">
-      <header className="page-header">
+    <div className="page-container page-container--studio">
+      <header className="page-header page-header--compact">
         <div>
           <h1 className="page-title">Upload Klip</h1>
-          <p className="page-subtitle">
-            Pilih klip hasil render lokal atau unggah video baru, lalu kirim langsung ke TikTok dan Instagram Reels.
-          </p>
         </div>
         <button
           type="button"
           className="btn btn-secondary btn-sm has-leading-icon"
-          onClick={loadClips}
+          onClick={() => {
+            loadClips();
+            loadScheduledJobs();
+          }}
           disabled={loadingClips}
         >
           <RefreshIcon />
@@ -428,88 +663,35 @@ export function UploadStudioPage({
         </section>
       ) : null}
 
-      <div className="studio-grid">
-        {/* Kolom Kiri: Preview 9:16 + Pemilih Sumber Video */}
-        <section className="card" aria-label="Pemilih dan pratinjau video">
-          <div className="preview-frame">
-            {selectedClip ? (
-              <video
-                key={selectedClip.video_url}
-                src={selectedClip.video_url}
-                poster={selectedClip.cover_url || undefined}
-                controls
-                playsInline
-                preload="metadata"
-              />
-            ) : (
-              <span>Pilih video untuk melihat pratinjau 9:16</span>
-            )}
+      <div className="studio-cockpit">
+        {/* Pane 1 (Kiri): Pustaka Klip & Filter */}
+        <section className="card studio-pane studio-pane--library" aria-label="Pustaka klip video">
+          <div className="studio-pane-header">
+            <h2 className="studio-pane-title">Pustaka Klip</h2>
+            <span className="mono-text">{activeList.length} klip</span>
           </div>
 
-          {selectedClip ? (
-            <div className="clip-meta-bar">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <strong style={{ fontSize: "var(--text-ui)" }}>{selectedClip.channel}</strong>
-                <span className="mono-text">
-                  {formatBytes(selectedClip.size_bytes)}
-                  {selectedClip.duration_sec ? ` · ${formatDuration(selectedClip.duration_sec)}` : ""}
-                </span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <StatusIndicator
-                  state={
-                    selectedClip.is_uploaded
-                      ? "published"
-                      : selectedClip.scheduled_platforms.length > 0
-                      ? "scheduled"
-                      : "unchecked"
-                  }
-                  customLabel={
-                    selectedClip.uploaded_platforms.length > 0
-                      ? `Sudah upload (${selectedClip.uploaded_platforms.join(", ")})`
-                      : selectedClip.manual_uploaded
-                      ? "Sudah upload (manual)"
-                      : selectedClip.scheduled_platforms.length > 0
-                      ? `Terjadwal (${selectedClip.scheduled_platforms.join(", ")})`
-                      : "Belum di-upload"
-                  }
-                />
-                {selectedClip.uploaded_platforms.length === 0 ? (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ minHeight: 36, padding: "6px 10px" }}
-                    onClick={() => handleToggleManualUploaded(selectedClip)}
-                    disabled={markingClip}
-                  >
-                    {selectedClip.manual_uploaded ? "Batalkan Tanda" : "Tandai Sudah Upload"}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          <div style={{ marginTop: 16 }}>
-            <div className="segmented" role="tablist" aria-label="Sumber video">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sourceTab === "local"}
-                className={`segmented-option ${sourceTab === "local" ? "is-active" : ""}`}
-                onClick={() => setSourceTab("local")}
-              >
-                Proyek Lokal ({localClips.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sourceTab === "upload"}
-                className={`segmented-option ${sourceTab === "upload" ? "is-active" : ""}`}
-                onClick={() => setSourceTab("upload")}
-              >
-                Unggah / Worker ({uploadedClips.length})
-              </button>
-            </div>
+          <div className="segmented" role="tablist" aria-label="Sumber video">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceTab === "local"}
+              className={`segmented-option ${sourceTab === "local" ? "is-active" : ""}`}
+              style={{ fontSize: "var(--text-meta)", padding: "6px 8px", minHeight: 36 }}
+              onClick={() => setSourceTab("local")}
+            >
+              Lokal ({localClips.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sourceTab === "upload"}
+              className={`segmented-option ${sourceTab === "upload" ? "is-active" : ""}`}
+              style={{ fontSize: "var(--text-meta)", padding: "6px 8px", minHeight: 36 }}
+              onClick={() => setSourceTab("upload")}
+            >
+              Unggah / VPS ({uploadedClips.length})
+            </button>
           </div>
 
           <div className="filter-stack" aria-label="Filter kategori klip">
@@ -525,7 +707,7 @@ export function UploadStudioPage({
                   role="tab"
                   aria-selected={uploadStatusFilter === tab.id}
                   className={`segmented-option ${uploadStatusFilter === tab.id ? "is-active" : ""}`}
-                  style={{ fontSize: "var(--text-meta)", padding: "6px 8px" }}
+                  style={{ fontSize: "var(--text-meta)", padding: "6px 6px", minHeight: 34 }}
                   onClick={() => setUploadStatusFilter(tab.id)}
                 >
                   {tab.label}
@@ -534,55 +716,27 @@ export function UploadStudioPage({
             </div>
 
             {channelCounts.length > 0 ? (
-              <div>
-                <span className="field-hint" style={{ display: "block", margin: "0 0 8px", fontWeight: 600 }}>
-                  Kategori Channel
-                </span>
-                {channelCounts.length <= 5 ? (
-                  <div className="channel-chip-group" role="group" aria-label="Filter kategori channel">
-                    <button
-                      type="button"
-                      className={`channel-filter-btn ${channelFilter === "all" ? "is-active" : ""}`}
-                      aria-pressed={channelFilter === "all"}
-                      onClick={() => setChannelFilter("all")}
-                    >
-                      Semua ({sourceList.length})
-                    </button>
-                    {channelCounts.map(([ch, count]) => (
-                      <button
-                        key={ch}
-                        type="button"
-                        className={`channel-filter-btn ${channelFilter === ch ? "is-active" : ""}`}
-                        aria-pressed={channelFilter === ch}
-                        onClick={() => setChannelFilter(ch)}
-                      >
-                        {ch} ({count})
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <select
-                    aria-label="Filter kategori channel"
-                    className="input-box"
-                    style={{ minHeight: 44 }}
-                    value={channelFilter}
-                    onChange={(e) => setChannelFilter(e.target.value)}
-                  >
-                    <option value="all">Semua Channel ({sourceList.length})</option>
-                    {channelCounts.map(([ch, count]) => (
-                      <option key={ch} value={ch}>
-                        {ch} ({count})
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
+              <select
+                aria-label="Filter kategori channel"
+                className="input-box studio-input-compact"
+                style={{ fontSize: "var(--text-ui)" }}
+                value={channelFilter}
+                onChange={(e) => setChannelFilter(e.target.value)}
+              >
+                <option value="all">Semua Channel ({sourceList.length})</option>
+                {channelCounts.map(([ch, count]) => (
+                  <option key={ch} value={ch}>
+                    {ch} ({count})
+                  </option>
+                ))}
+              </select>
             ) : null}
           </div>
 
           {sourceTab === "upload" ? (
             <div
               className={`dropzone ${dragging ? "is-dragging" : ""}`}
+              style={{ padding: "12px", marginTop: 12 }}
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragging(true);
@@ -590,20 +744,19 @@ export function UploadStudioPage({
               onDragLeave={() => setDragging(false)}
               onDrop={handleDrop}
             >
-              <UploadIcon size={24} />
               <div style={{ fontSize: "var(--text-ui)", fontWeight: 600 }}>
-                Tarik file .mp4 ke sini atau pilih dari perangkat
+                Tarik .mp4 ke sini atau pilih file
               </div>
               <div className="field-hint" style={{ marginTop: 0 }}>
-                Maksimal {maxUploadMb} MB. Cocok saat diakses dari website.
+                Maks. {maxUploadMb} MB
               </div>
               <input
                 type="text"
-                className="input-box"
-                style={{ minHeight: 40, marginTop: 4, fontSize: "var(--text-ui)" }}
+                className="input-box studio-input-compact"
+                style={{ fontSize: "var(--text-ui)" }}
                 value={manualUploadChannel}
                 onChange={(e) => setManualUploadChannel(e.target.value)}
-                placeholder="Nama channel kategori (opsional)"
+                placeholder="Nama channel (opsional)"
                 aria-label="Nama channel kategori untuk video yang diunggah"
               />
               <input
@@ -633,7 +786,8 @@ export function UploadStudioPage({
           ) : null}
 
           {loadingClips ? (
-            <div className="clip-list" aria-busy="true">
+            <div className="studio-clip-scroll" aria-busy="true">
+              <div className="skeleton-block" />
               <div className="skeleton-block" />
               <div className="skeleton-block" />
               <div className="skeleton-block" />
@@ -660,14 +814,14 @@ export function UploadStudioPage({
                 </div>
               ) : sourceTab === "local" ? (
                 localAvailable
-                  ? "Belum ada klip .mp4 hasil render di folder projects/. Render klip terlebih dahulu atau pindah ke tab Unggah / Worker."
-                  : "Folder projects/ lokal tidak tersedia di server website ini. Gunakan tab Unggah / Worker untuk mengirim video."
+                  ? "Belum ada klip .mp4 hasil render di folder projects/. Render klip dulu atau pindah ke tab Unggah / VPS."
+                  : "Folder projects/ lokal tidak tersedia di server website ini. Gunakan tab Unggah / VPS."
               ) : (
-                "Belum ada file video yang diunggah manual atau dikirim worker laptop. Pilih file .mp4 di atas untuk mulai."
+                "Belum ada file video di VPS atau unggahan manual. Pilih file .mp4 di atas untuk mulai."
               )}
             </div>
           ) : (
-            <div className="clip-list" role="listbox" aria-label="Daftar klip video">
+            <div className="studio-clip-scroll" role="listbox" aria-label="Daftar klip video">
               {activeList.map((clip) => {
                 const isSelected = selectedClip?.id === clip.id;
                 return (
@@ -722,327 +876,105 @@ export function UploadStudioPage({
           )}
         </section>
 
-        {/* Kolom Kanan: Formulir Pengiriman & Pengaturan Platform */}
-        <form className="card" onSubmit={handlePublish} noValidate>
-          <h2 className="card-title">Detail Kiriman</h2>
-
-          {formError ? (
-            <div className="error-banner" role="alert">
-              <span style={{ fontSize: "var(--text-ui)" }}>{formError}</span>
-            </div>
-          ) : null}
-
-          <div className="field-group">
-            <span className="section-label">Profil Akun Tujuan</span>
-            {accounts.length === 0 ? (
-              <p className="field-hint" style={{ marginTop: 0 }}>
-                Belum ada profil akun tersimpan. Tambahkan profil di menu Akun Terhubung.
-              </p>
-            ) : (
-              <div className="choice-grid">
-                {accounts.map((acc) => {
-                  const selected = selectedAccountIds.includes(acc.id);
-                  return (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      className={`choice-card ${selected ? "is-selected" : ""}`}
-                      aria-pressed={selected}
-                      onClick={() => toggleAccount(acc.id)}
-                    >
-                      <div>
-                        <span className="choice-title">{acc.name}</span>
-                        <span className="choice-sub">
-                          {acc.provider === "woopsocial" ? "WoopSocial" : "Upload-Post"} ·{" "}
-                          {acc.connected_platforms.length > 0
-                            ? acc.connected_platforms.join(", ")
-                            : "belum ada platform"}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            <p className="field-hint">
-              Pilih 1 profil untuk upload tunggal atau pilih beberapa profil sekaligus untuk distribusi multi-akun.
-            </p>
-          </div>
-
-          <div className="field-group">
-            <span className="section-label">Platform Tujuan</span>
-            <div className="choice-grid">
-              {[
-                { id: "tiktok", name: "TikTok", sub: "Video vertikal 9:16" },
-                { id: "instagram", name: "Instagram Reels", sub: "Reels dan feed opsional" },
-                { id: "youtube", name: "YouTube Shorts", sub: "Opsional jika terhubung" },
-              ].map((item) => {
-                const selected = platforms.includes(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`choice-card ${selected ? "is-selected" : ""}`}
-                    aria-pressed={selected}
-                    onClick={() => togglePlatform(item.id)}
-                  >
-                    <div>
-                      <span className="choice-title">{item.name}</span>
-                      <span className="choice-sub">{item.sub}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="field-group">
-            <label htmlFor="clip-title-input" className="section-label">
-              Judul Klip (opsional)
-            </label>
-            <input
-              id="clip-title-input"
-              type="text"
-              className="input-box"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Contoh: Momen lucunya mobil listrik GTA 6"
-            />
-            <p className="field-hint">
-              Dipakai sebagai judul YouTube Shorts dan label pengenal di halaman Riwayat.
-            </p>
-          </div>
-
-          <label className="toggle-row">
-            <div>
-              <div className="section-label" style={{ marginBottom: 0 }}>
-                Bedakan caption TikTok dan Instagram
-              </div>
-              <div className="field-hint" style={{ marginTop: 2 }}>
-                Aktifkan jika ingin menulis ajakan atau hashtag berbeda di tiap platform.
-              </div>
-            </div>
-            <span className="toggle-control">
-              <input
-                type="checkbox"
-                role="switch"
-                className="toggle-input"
-                checked={customPerPlatform}
-                onChange={(e) => setCustomPerPlatform(e.target.checked)}
-                aria-label="Bedakan caption TikTok dan Instagram"
+        {/* Pane 2 (Tengah): Pratinjau 9:16, Status, Kirim ke VPS & Cover Sampul */}
+        <section className="card studio-pane studio-pane--preview" aria-label="Pratinjau video dan sampul">
+          <div className="studio-preview-stage">
+            {selectedClip ? (
+              <video
+                key={selectedClip.video_url}
+                src={selectedClip.video_url}
+                poster={selectedClip.cover_url || undefined}
+                controls
+                playsInline
+                preload="metadata"
               />
-              <span className="toggle-track" aria-hidden="true">
-                <span className="toggle-thumb" />
-              </span>
-            </span>
-          </label>
+            ) : (
+              <span>Pilih video di Pustaka Klip untuk pratinjau 9:16</span>
+            )}
+          </div>
 
-          {!customPerPlatform ? (
-            <div className="field-group" style={{ marginTop: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-                <label htmlFor="main-caption-input" className="section-label" style={{ marginBottom: 0 }}>
-                  Caption &amp; Hashtag
-                </label>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {selectedClip ? (
+            <div className="clip-meta-bar">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <strong style={{ fontSize: "var(--text-ui)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {selectedClip.channel}
+                </strong>
+                <span className="mono-text" style={{ flexShrink: 0 }}>
+                  {formatBytes(selectedClip.size_bytes)}
+                  {selectedClip.duration_sec ? ` · ${formatDuration(selectedClip.duration_sec)}` : ""}
+                </span>
+              </div>
+
+              <StatusIndicator
+                state={
+                  selectedClip.is_uploaded
+                    ? "published"
+                    : selectedClip.scheduled_platforms.length > 0
+                    ? "scheduled"
+                    : "unchecked"
+                }
+                customLabel={
+                  selectedClip.uploaded_platforms.length > 0
+                    ? `Sudah upload (${selectedClip.uploaded_platforms.join(", ")})`
+                    : selectedClip.manual_uploaded
+                    ? "Sudah upload (manual)"
+                    : selectedClip.scheduled_platforms.length > 0
+                    ? `Terjadwal (${selectedClip.scheduled_platforms.join(", ")})`
+                    : "Belum di-upload"
+                }
+              />
+
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
+                {selectedClip.source_type === "local" ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ flex: 1, minHeight: 36, padding: "6px 10px" }}
+                    onClick={() => handlePushClipToVps(selectedClip)}
+                    disabled={pushingToVps}
+                  >
+                    {pushingToVps ? "Mengirim..." : "Kirim ke VPS"}
+                  </button>
+                ) : null}
+                {selectedClip.uploaded_platforms.length === 0 ? (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    style={{ minHeight: 36, padding: "4px 10px" }}
-                    onClick={() => {
-                      const drafted = buildAntislopDraft({
-                        title: title || selectedClip?.title || "",
-                        channel: selectedClip?.channel,
-                        defaultHashtags: settings?.default_hashtags,
-                      });
-                      setCaption(drafted);
-                      onNotify("Draft caption antislop dibuat", "info");
-                    }}
+                    style={{ minHeight: 36, padding: "6px 10px" }}
+                    onClick={() => handleToggleManualUploaded(selectedClip)}
+                    disabled={markingClip}
                   >
-                    Draft Antislop
+                    {selectedClip.manual_uploaded ? "Batalkan Tanda" : "Tandai Upload"}
                   </button>
-                  {mainCaptionIssues.length > 0 ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ minHeight: 36, padding: "4px 12px" }}
-                      onClick={() => {
-                        setCaption((prev) => cleanCaptionAntislop(prev));
-                        onNotify("Caption dirapikan sesuai antislop", "success");
-                      }}
-                    >
-                      Rapikan Caption
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-              <textarea
-                id="main-caption-input"
-                className="textarea-box"
-                value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                placeholder="Tulis kejadian spesifik di video secara natural, lalu tambahkan 4 sampai 5 hashtag relevan."
-              />
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                <span className="field-hint" style={{ margin: 0 }}>
-                  {caption.length} karakter · Standar antislop copywriting aktif.
-                </span>
-                {caption.trim() ? (
-                  <StatusIndicator
-                    state={mainCaptionIssues.length === 0 ? "connected" : "queued"}
-                    customLabel={
-                      mainCaptionIssues.length === 0
-                        ? "Lolos antislop copywriting"
-                        : `${mainCaptionIssues.length} catatan antislop`
-                    }
-                  />
                 ) : null}
-              </div>
-              {mainCaptionIssues.length > 0 ? (
-                <ul style={{ margin: "8px 0 0", paddingLeft: 18, color: "var(--status-warning)", fontSize: "var(--text-meta)" }}>
-                  {mainCaptionIssues.map((issue, idx) => (
-                    <li key={`${issue.rule}-${idx}`}>{issue.message}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          ) : (
-            <div style={{ marginTop: 12 }}>
-              {platforms.includes("tiktok") ? (
-                <div className="field-group">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                    <label htmlFor="tiktok-caption-input" className="section-label" style={{ marginBottom: 0 }}>
-                      Caption Khusus TikTok
-                    </label>
-                    {tiktokCaptionIssues.length > 0 ? (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        style={{ minHeight: 36, padding: "4px 12px" }}
-                        onClick={() => {
-                          setTiktokCaption((prev) => cleanCaptionAntislop(prev));
-                          onNotify("Caption TikTok dirapikan", "success");
-                        }}
-                      >
-                        Rapikan
-                      </button>
-                    ) : null}
-                  </div>
-                  <textarea
-                    id="tiktok-caption-input"
-                    className="textarea-box"
-                    value={tiktokCaption}
-                    onChange={(e) => setTiktokCaption(e.target.value)}
-                    placeholder="Caption dan hashtag khusus TikTok..."
-                  />
-                  {tiktokCaptionIssues.length > 0 ? (
-                    <p className="field-hint" style={{ color: "var(--status-warning)" }}>
-                      {tiktokCaptionIssues[0].message}
-                    </p>
-                  ) : tiktokCaption.trim() ? (
-                    <div style={{ marginTop: 6 }}>
-                      <StatusIndicator state="connected" customLabel="Lolos antislop copywriting" />
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-              {platforms.includes("instagram") ? (
-                <div className="field-group">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                    <label htmlFor="ig-caption-input" className="section-label" style={{ marginBottom: 0 }}>
-                      Caption Khusus Instagram Reels
-                    </label>
-                    {instagramCaptionIssues.length > 0 ? (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        style={{ minHeight: 36, padding: "4px 12px" }}
-                        onClick={() => {
-                          setInstagramCaption((prev) => cleanCaptionAntislop(prev));
-                          onNotify("Caption Instagram dirapikan", "success");
-                        }}
-                      >
-                        Rapikan
-                      </button>
-                    ) : null}
-                  </div>
-                  <textarea
-                    id="ig-caption-input"
-                    className="textarea-box"
-                    value={instagramCaption}
-                    onChange={(e) => setInstagramCaption(e.target.value)}
-                    placeholder="Caption dan hashtag khusus Instagram Reels..."
-                  />
-                  {instagramCaptionIssues.length > 0 ? (
-                    <p className="field-hint" style={{ color: "var(--status-warning)" }}>
-                      {instagramCaptionIssues[0].message}
-                    </p>
-                  ) : instagramCaption.trim() ? (
-                    <div style={{ marginTop: 6 }}>
-                      <StatusIndicator state="connected" customLabel="Lolos antislop copywriting" />
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          )}
-
-          {platforms.includes("tiktok") ? (
-            <div className="field-group" style={{ paddingTop: 16, borderTop: "1px solid var(--border-subtle)" }}>
-              <span className="section-label">Privasi TikTok</span>
-              <div className="segmented" role="radiogroup" aria-label="Privasi TikTok">
-                {[
-                  { value: "PUBLIC_TO_EVERYONE", label: "Publik" },
-                  { value: "MUTUAL_FOLLOW_FRIENDS", label: "Teman" },
-                  { value: "SELF_ONLY", label: "Pribadi" },
-                ].map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={tiktokPrivacy === opt.value}
-                    className={`segmented-option ${tiktokPrivacy === opt.value ? "is-active" : ""}`}
-                    onClick={() => setTiktokPrivacy(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ marginTop: 12 }}>
-                {[
-                  { label: "Izinkan komentar di TikTok", value: allowComment, setter: setAllowComment },
-                  { label: "Izinkan Duet", value: allowDuet, setter: setAllowDuet },
-                  { label: "Izinkan Stitch", value: allowStitch, setter: setAllowStitch },
-                ].map((item) => (
-                  <label key={item.label} className="toggle-row" style={{ minHeight: 44 }}>
-                    <span style={{ fontSize: "var(--text-ui)" }}>{item.label}</span>
-                    <span className="toggle-control">
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        className="toggle-input"
-                        checked={item.value}
-                        onChange={(e) => item.setter(e.target.checked)}
-                        aria-label={item.label}
-                      />
-                      <span className="toggle-track" aria-hidden="true">
-                        <span className="toggle-thumb" />
-                      </span>
-                    </span>
-                  </label>
-                ))}
               </div>
             </div>
           ) : null}
 
-          {platforms.includes("instagram") ? (
-            <label className="toggle-row" style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
-              <div>
-                <div className="section-label" style={{ marginBottom: 0 }}>
-                  Tampilkan Reels di Feed Instagram
-                </div>
-                <div className="field-hint" style={{ marginTop: 2 }}>
-                  Berlaku pada profil Upload-Post.
+          {selectedClip?.cover_url ? (
+            <label className="studio-cover-strip">
+              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                <img
+                  src={selectedClip.cover_url}
+                  alt={`Sampul ${selectedClip.title}`}
+                  width={32}
+                  height={56}
+                  style={{
+                    width: 32,
+                    height: 56,
+                    borderRadius: 6,
+                    objectFit: "cover",
+                    flexShrink: 0,
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: "var(--text-ui)", fontWeight: 600, lineHeight: 1.3 }}>
+                    Cover pembuka 0,16 dtk
+                  </div>
+                  <div className="field-hint" style={{ marginTop: 2 }}>
+                    Tampil di grid TikTok &amp; Reels
+                  </div>
                 </div>
               </div>
               <span className="toggle-control">
@@ -1050,140 +982,569 @@ export function UploadStudioPage({
                   type="checkbox"
                   role="switch"
                   className="toggle-input"
-                  checked={shareToFeed}
-                  onChange={(e) => setShareToFeed(e.target.checked)}
-                  aria-label="Tampilkan Reels di Feed Instagram"
+                  checked={embedCoverIntro}
+                  onChange={(e) => setEmbedCoverIntro(e.target.checked)}
+                  aria-label="Sematkan cover di awal video"
                 />
                 <span className="toggle-track" aria-hidden="true">
                   <span className="toggle-thumb" />
                 </span>
               </span>
             </label>
+          ) : selectedClip ? (
+            <div className="studio-cover-strip" style={{ cursor: "default" }}>
+              <span className="field-hint" style={{ margin: 0 }}>
+                Tanpa file cover (.cover.png), memakai frame pertama video.
+              </span>
+            </div>
           ) : null}
+        </section>
 
-          {supportsFirstComment ? (
-            <div className="field-group" style={{ marginTop: 12 }}>
-              <label htmlFor="first-comment-input" className="section-label">
-                Komentar Pertama (opsional)
-              </label>
-              <input
-                id="first-comment-input"
-                type="text"
-                className="input-box"
-                value={firstComment}
-                onChange={(e) => setFirstComment(e.target.value)}
-                placeholder="Contoh: Tonton video penuhnya di bio"
-              />
+        {/* Pane 3 (Kanan): Detail Kiriman & Publish CTA Tetap Terlihat */}
+        <form className="card studio-pane studio-pane--composer" onSubmit={handlePublish} noValidate>
+          <div className="studio-pane-header">
+            <h2 className="studio-pane-title">Detail Kiriman</h2>
+            <span className="mono-text">
+              {selectedAccountIds.length} akun · {platforms.length} platform
+            </span>
+          </div>
+
+          {formError ? (
+            <div className="error-banner" role="alert" style={{ marginBottom: 12, padding: 12 }}>
+              <span style={{ fontSize: "var(--text-ui)" }}>{formError}</span>
             </div>
           ) : null}
 
-          <div className="field-group" style={{ paddingTop: 16, borderTop: "1px solid var(--border-subtle)" }}>
-            <span className="section-label">Cover Sampul TikTok &amp; Instagram</span>
-            {selectedClip?.cover_url ? (
-              <label className="toggle-row" style={{ alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-                  <img
-                    src={selectedClip.cover_url}
-                    alt={`Sampul ${selectedClip.title}`}
-                    width={42}
-                    height={74}
+          <div className="studio-form-scroll">
+            <div className="studio-form-row">
+              <div className="field-group">
+                <span className="section-label">Profil Akun Tujuan</span>
+                {accounts.length === 0 ? (
+                  <p className="field-hint" style={{ marginTop: 0 }}>
+                    Tambahkan profil di menu Akun Terhubung.
+                  </p>
+                ) : (
+                  <div className="studio-account-grid">
+                    {accounts.map((acc) => {
+                      const selected = selectedAccountIds.includes(acc.id);
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          className={`studio-account-btn ${selected ? "is-selected" : ""}`}
+                          aria-pressed={selected}
+                          onClick={() => toggleAccount(acc.id)}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <span className="choice-title">{acc.name}</span>
+                            <span className="choice-sub">
+                              {acc.provider === "woopsocial" ? "WoopSocial" : "Upload-Post"} ·{" "}
+                              {acc.connected_platforms.length > 0
+                                ? acc.connected_platforms.join(", ")
+                                : "belum ada platform"}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="field-group">
+                <span className="section-label">Platform Tujuan</span>
+                <div className="studio-platform-grid">
+                  {[
+                    { id: "tiktok", name: "TikTok" },
+                    { id: "instagram", name: "IG Reels" },
+                    { id: "youtube", name: "Shorts" },
+                  ].map((item) => {
+                    const selected = platforms.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`studio-platform-btn ${selected ? "is-selected" : ""}`}
+                        aria-pressed={selected}
+                        onClick={() => togglePlatform(item.id)}
+                      >
+                        {item.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="field-group">
+              <div className="studio-caption-bar" style={{ marginBottom: 6 }}>
+                <label htmlFor="clip-title-input" className="section-label" style={{ marginBottom: 0 }}>
+                  Judul Klip (opsional)
+                </label>
+                {platforms.includes("youtube") && title.trim() ? (
+                  <span
+                    className="mono-text"
                     style={{
-                      width: 42,
-                      height: 74,
-                      borderRadius: 6,
-                      objectFit: "cover",
-                      flexShrink: 0,
-                      border: "1px solid var(--border-subtle)",
+                      color: shortsTitleIssue ? "var(--status-warning)" : "var(--text-secondary)",
                     }}
-                  />
-                  <div>
-                    <div className="section-label" style={{ marginBottom: 0 }}>
-                      Sematkan cover di awal video (0,16 dtk)
-                    </div>
-                    <div className="field-hint" style={{ marginTop: 2 }}>
-                      TikTok dan Instagram lewat WoopSocial mengambil sampul dari frame pertama video. Aktifkan agar gambar cover ini tampil di grid profil.
-                    </div>
+                  >
+                    {title.trim().length}/58 kar
+                  </span>
+                ) : null}
+              </div>
+              <input
+                id="clip-title-input"
+                type="text"
+                className="input-box studio-input-compact"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Judul YouTube Shorts (40-58 kar) dan label di Riwayat"
+              />
+              {shortsTitleIssue ? (
+                <p className="field-hint" style={{ color: "var(--status-warning)" }}>
+                  {shortsTitleIssue.message}
+                </p>
+              ) : null}
+            </div>
+
+            {!customPerPlatform ? (
+              <div className="field-group">
+                <div className="studio-caption-bar">
+                  <label htmlFor="main-caption-input" className="section-label" style={{ marginBottom: 0 }}>
+                    Caption &amp; Hashtag
+                  </label>
+                  <div className="studio-caption-actions">
+                    <label className="studio-inline-check">
+                      <input
+                        type="checkbox"
+                        checked={customPerPlatform}
+                        onChange={(e) => handleToggleCustomPerPlatform(e.target.checked)}
+                      />
+                      <span>Pisah per platform</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ minHeight: 32, padding: "4px 10px" }}
+                      onClick={handleDraftAntislop}
+                    >
+                      Draft Antislop
+                    </button>
+                    {mainCaptionIssues.length > 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ minHeight: 32, padding: "4px 10px" }}
+                        onClick={() => {
+                          setCaption((prev) => cleanCaptionAntislop(prev, singleSelectedPlatform));
+                          onNotify("Caption dirapikan sesuai antislop", "success");
+                        }}
+                      >
+                        Rapikan
+                      </button>
+                    ) : null}
                   </div>
                 </div>
-                <span className="toggle-control">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    className="toggle-input"
-                    checked={embedCoverIntro}
-                    onChange={(e) => setEmbedCoverIntro(e.target.checked)}
-                    aria-label="Sematkan cover di awal video"
-                  />
-                  <span className="toggle-track" aria-hidden="true">
-                    <span className="toggle-thumb" />
+                <textarea
+                  id="main-caption-input"
+                  className="textarea-box studio-textarea"
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  placeholder="Tulis kejadian spesifik di video secara natural, lalu tambahkan 4 sampai 5 hashtag relevan."
+                />
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+                  <span className="field-hint" style={{ margin: 0 }}>
+                    {caption.length} karakter
                   </span>
-                </span>
-              </label>
+                  {caption.trim() ? (
+                    <StatusIndicator
+                      state={mainCaptionIssues.length === 0 ? "connected" : "queued"}
+                      customLabel={
+                        mainCaptionIssues.length === 0
+                          ? "Lolos antislop copywriting"
+                          : `${mainCaptionIssues.length} catatan antislop`
+                      }
+                    />
+                  ) : null}
+                </div>
+                {mainCaptionIssues.length > 0 ? (
+                  <ul style={{ margin: "6px 0 0", paddingLeft: 18, color: "var(--status-warning)", fontSize: "var(--text-meta)" }}>
+                    {mainCaptionIssues.map((issue, idx) => (
+                      <li key={`${issue.rule}-${idx}`}>{issue.message}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             ) : (
-              <p className="field-hint" style={{ marginTop: 0 }}>
-                Klip ini tidak memiliki file cover (.cover.png), sehingga TikTok dan Instagram akan memakai frame pertama video.
-              </p>
+              <div className="field-group">
+                <div className="studio-caption-bar">
+                  <span className="section-label" style={{ marginBottom: 0 }}>
+                    Caption Khusus per Platform
+                  </span>
+                  <div className="studio-caption-actions">
+                    <label className="studio-inline-check">
+                      <input
+                        type="checkbox"
+                        checked={customPerPlatform}
+                        onChange={(e) => handleToggleCustomPerPlatform(e.target.checked)}
+                      />
+                      <span>Pisah per platform</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ minHeight: 32, padding: "4px 10px" }}
+                      onClick={handleDraftAntislop}
+                    >
+                      Draft Antislop
+                    </button>
+                  </div>
+                </div>
+                <div className="studio-form-row">
+                  {platforms.includes("tiktok") ? (
+                    <div className="field-group">
+                      <div className="studio-caption-bar" style={{ marginBottom: 6 }}>
+                        <label htmlFor="tiktok-caption-input" className="field-hint" style={{ margin: 0, fontWeight: 600, color: "var(--text-primary)" }}>
+                          TikTok
+                        </label>
+                        {tiktokCaptionIssues.length > 0 ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ minHeight: 28, padding: "2px 8px", fontSize: "var(--text-meta)" }}
+                            onClick={() => {
+                              setTiktokCaption((prev) => cleanCaptionAntislop(prev, "tiktok"));
+                              onNotify("Caption TikTok dirapikan", "success");
+                            }}
+                          >
+                            Rapikan
+                          </button>
+                        ) : null}
+                      </div>
+                      <textarea
+                        id="tiktok-caption-input"
+                        className="textarea-box studio-textarea"
+                        value={tiktokCaption}
+                        onChange={(e) => setTiktokCaption(e.target.value)}
+                        placeholder="Caption khusus TikTok..."
+                      />
+                      {tiktokCaptionIssues.length > 0 ? (
+                        <p className="field-hint" style={{ color: "var(--status-warning)" }}>
+                          {tiktokCaptionIssues[0].message}
+                        </p>
+                      ) : tiktokCaption.trim() ? (
+                        <div style={{ marginTop: 6 }}>
+                          <StatusIndicator state="connected" customLabel="Lolos antislop" />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {platforms.includes("instagram") ? (
+                    <div className="field-group">
+                      <div className="studio-caption-bar" style={{ marginBottom: 6 }}>
+                        <label htmlFor="ig-caption-input" className="field-hint" style={{ margin: 0, fontWeight: 600, color: "var(--text-primary)" }}>
+                          Instagram Reels
+                        </label>
+                        {instagramCaptionIssues.length > 0 ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ minHeight: 28, padding: "2px 8px", fontSize: "var(--text-meta)" }}
+                            onClick={() => {
+                              setInstagramCaption((prev) => cleanCaptionAntislop(prev, "instagram"));
+                              onNotify("Caption Instagram dirapikan", "success");
+                            }}
+                          >
+                            Rapikan
+                          </button>
+                        ) : null}
+                      </div>
+                      <textarea
+                        id="ig-caption-input"
+                        className="textarea-box studio-textarea"
+                        value={instagramCaption}
+                        onChange={(e) => setInstagramCaption(e.target.value)}
+                        placeholder="Caption khusus Instagram Reels..."
+                      />
+                      {instagramCaptionIssues.length > 0 ? (
+                        <p className="field-hint" style={{ color: "var(--status-warning)" }}>
+                          {instagramCaptionIssues[0].message}
+                        </p>
+                      ) : instagramCaption.trim() ? (
+                        <div style={{ marginTop: 6 }}>
+                          <StatusIndicator state="connected" customLabel="Lolos antislop" />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {platforms.includes("youtube") ? (
+                    <div className="field-group" style={{ gridColumn: "1 / -1" }}>
+                      <div className="studio-caption-bar" style={{ marginBottom: 6 }}>
+                        <label htmlFor="yt-caption-input" className="field-hint" style={{ margin: 0, fontWeight: 600, color: "var(--text-primary)" }}>
+                          YouTube Shorts
+                        </label>
+                        {youtubeCaptionIssues.length > 0 ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ minHeight: 28, padding: "2px 8px", fontSize: "var(--text-meta)" }}
+                            onClick={() => {
+                              setYoutubeCaption((prev) => cleanCaptionAntislop(prev, "youtube"));
+                              onNotify("Caption YouTube Shorts dirapikan", "success");
+                            }}
+                          >
+                            Rapikan
+                          </button>
+                        ) : null}
+                      </div>
+                      <textarea
+                        id="yt-caption-input"
+                        className="textarea-box studio-textarea"
+                        value={youtubeCaption}
+                        onChange={(e) => setYoutubeCaption(e.target.value)}
+                        placeholder="Deskripsi khusus YouTube Shorts..."
+                      />
+                      {youtubeCaptionIssues.length > 0 ? (
+                        <p className="field-hint" style={{ color: "var(--status-warning)" }}>
+                          {youtubeCaptionIssues[0].message}
+                        </p>
+                      ) : youtubeCaption.trim() ? (
+                        <div style={{ marginTop: 6 }}>
+                          <StatusIndicator state="connected" customLabel="Lolos antislop" />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
             )}
-          </div>
 
-          <div className="field-group" style={{ paddingTop: 16, borderTop: "1px solid var(--border-subtle)" }}>
-            <span className="section-label">Waktu Tayang</span>
-            <div className="segmented" role="radiogroup" aria-label="Waktu tayang">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={scheduleMode === "now"}
-                className={`segmented-option ${scheduleMode === "now" ? "is-active" : ""}`}
-                onClick={() => setScheduleMode("now")}
-              >
-                Kirim Sekarang
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={scheduleMode === "later"}
-                className={`segmented-option ${scheduleMode === "later" ? "is-active" : ""}`}
-                onClick={() => setScheduleMode("later")}
-              >
-                Jadwalkan
-              </button>
+            <div className="studio-form-row">
+              <div className="field-group">
+                <span className="section-label">Waktu Tayang</span>
+                <div className="segmented" role="radiogroup" aria-label="Waktu tayang">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={scheduleMode === "now"}
+                    className={`segmented-option ${scheduleMode === "now" ? "is-active" : ""}`}
+                    style={{ minHeight: 36, padding: "6px 10px" }}
+                    onClick={() => setScheduleMode("now")}
+                  >
+                    Sekarang
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={scheduleMode === "later"}
+                    className={`segmented-option ${scheduleMode === "later" ? "is-active" : ""}`}
+                    style={{ minHeight: 36, padding: "6px 10px" }}
+                    onClick={handleActivateScheduleMode}
+                  >
+                    Jadwalkan
+                  </button>
+                </div>
+                {scheduleMode === "later" ? (
+                  <div style={{ marginTop: 8 }}>
+                    <input
+                      id="schedule-datetime"
+                      type="datetime-local"
+                      aria-label="Tanggal dan jam tayang"
+                      className="input-box studio-input-compact"
+                      value={scheduledFor}
+                      onChange={(e) => setScheduledFor(e.target.value)}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              {platforms.includes("tiktok") ? (
+                <div className="field-group">
+                  <span className="section-label">Privasi TikTok</span>
+                  <div className="segmented" role="radiogroup" aria-label="Privasi TikTok">
+                    {[
+                      { value: "PUBLIC_TO_EVERYONE", label: "Publik" },
+                      { value: "MUTUAL_FOLLOW_FRIENDS", label: "Teman" },
+                      { value: "SELF_ONLY", label: "Pribadi" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={tiktokPrivacy === opt.value}
+                        className={`segmented-option ${tiktokPrivacy === opt.value ? "is-active" : ""}`}
+                        style={{ minHeight: 36, padding: "6px 8px" }}
+                        onClick={() => setTiktokPrivacy(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
-            {scheduleMode === "later" ? (
-              <div style={{ marginTop: 12 }}>
-                <label htmlFor="schedule-datetime" className="section-label">
-                  Tanggal dan Jam Tayang
-                </label>
-                <input
-                  id="schedule-datetime"
-                  type="datetime-local"
-                  className="input-box"
-                  value={scheduledFor}
-                  onChange={(e) => setScheduledFor(e.target.value)}
-                />
-                <p className="field-hint">
-                  Mengikuti zona waktu perangkat Anda saat ini.
-                </p>
+            <div className="field-group primetime-group">
+              <div className="primetime-header">
+                <div className="primetime-title-wrap">
+                  <span className="section-label" style={{ marginBottom: 0 }}>
+                    Slot Primetime
+                  </span>
+                  <span className="field-hint" style={{ margin: 0 }}>
+                    {primeDayIsWeekend ? "Akhir Pekan" : "Hari Kerja"} · {getPlatformProfileLabel(primeProfile)} · 10 slot/hari
+                  </span>
+                </div>
+                <div className="primetime-controls">
+                  <div className="segmented primetime-day-segmented" role="radiogroup" aria-label="Pilih hari jadwal primetime">
+                    {[
+                      { offset: 0, label: "Hari ini" },
+                      { offset: 1, label: "Besok" },
+                      { offset: 2, label: "Lusa" },
+                    ].map((day) => (
+                      <button
+                        key={day.offset}
+                        type="button"
+                        role="radio"
+                        aria-checked={primeDayOffset === day.offset}
+                        className={`segmented-option primetime-day-option ${
+                          primeDayOffset === day.offset ? "is-active" : ""
+                        }`}
+                        onClick={() => setPrimeDayOffset(day.offset)}
+                      >
+                        {day.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm primetime-nearest-btn"
+                    onClick={handleSelectNearestPrime}
+                    title={`Pilih slot kosong terdekat: ${formatDayOffsetShort(nextRecommendedSlot.dayOffset)}, ${nextRecommendedSlot.timeText}`}
+                  >
+                    Terdekat · {nextRecommendedSlot.timeText}
+                  </button>
+                </div>
               </div>
-            ) : null}
+
+              <div className="primetime-grid" role="group" aria-label="Pilihan jam primetime">
+                {primeSlots.map((slot) => {
+                  const isSelected =
+                    scheduleMode === "later" && scheduledFor === slot.datetimeLocal;
+                  const isRecommended =
+                    !slot.isPast &&
+                    slot.datetimeLocal === nextRecommendedSlot.datetimeLocal;
+                  const subText = slot.isPast
+                    ? "Lewat"
+                    : slot.scheduledCount > 0
+                    ? `${slot.label} · ${slot.scheduledCount} antre`
+                    : isRecommended
+                    ? `${slot.label} · Terdekat`
+                    : slot.label;
+
+                  return (
+                    <button
+                      key={`${slot.dayOffset}-${slot.id}`}
+                      type="button"
+                      aria-pressed={isSelected}
+                      disabled={slot.isPast}
+                      className={`primetime-slot-btn ${isSelected ? "is-selected" : ""} ${
+                        isRecommended ? "is-recommended" : ""
+                      }`}
+                      onClick={() => handleSelectPrimeSlot(slot)}
+                    >
+                      <span className="primetime-slot-top">
+                        <span className="primetime-slot-time">{slot.timeText}</span>
+                        {isRecommended ? (
+                          <span className="primetime-next-dot" aria-hidden="true" />
+                        ) : null}
+                      </span>
+                      <span className="primetime-slot-sub">{subText}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <details className="studio-advanced-details">
+              <summary className="studio-advanced-summary">
+                <span>Opsi Lanjutan Platform</span>
+                <span className="field-hint" style={{ margin: 0 }}>{advancedSummary}</span>
+              </summary>
+              <div className="studio-advanced-body">
+                {platforms.includes("tiktok") ? (
+                  <>
+                    {[
+                      { label: "Izinkan komentar TikTok", value: allowComment, setter: setAllowComment },
+                      { label: "Izinkan Duet", value: allowDuet, setter: setAllowDuet },
+                      { label: "Izinkan Stitch", value: allowStitch, setter: setAllowStitch },
+                    ].map((item) => (
+                      <label key={item.label} className="toggle-row" style={{ minHeight: 40, padding: "4px 0" }}>
+                        <span style={{ fontSize: "var(--text-ui)" }}>{item.label}</span>
+                        <span className="toggle-control">
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            className="toggle-input"
+                            checked={item.value}
+                            onChange={(e) => item.setter(e.target.checked)}
+                            aria-label={item.label}
+                          />
+                          <span className="toggle-track" aria-hidden="true">
+                            <span className="toggle-thumb" />
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </>
+                ) : null}
+
+                {platforms.includes("instagram") ? (
+                  <label className="toggle-row" style={{ minHeight: 40, padding: "4px 0" }}>
+                    <span style={{ fontSize: "var(--text-ui)" }}>Tampilkan Reels di Feed IG</span>
+                    <span className="toggle-control">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        className="toggle-input"
+                        checked={shareToFeed}
+                        onChange={(e) => setShareToFeed(e.target.checked)}
+                        aria-label="Tampilkan Reels di Feed Instagram"
+                      />
+                      <span className="toggle-track" aria-hidden="true">
+                        <span className="toggle-thumb" />
+                      </span>
+                    </span>
+                  </label>
+                ) : null}
+
+                {supportsFirstComment ? (
+                  <div className="field-group" style={{ gridColumn: "1 / -1", marginTop: 4 }}>
+                    <label htmlFor="first-comment-input" className="section-label">
+                      Komentar Pertama (opsional)
+                    </label>
+                    <input
+                      id="first-comment-input"
+                      type="text"
+                      className="input-box studio-input-compact"
+                      value={firstComment}
+                      onChange={(e) => setFirstComment(e.target.value)}
+                      placeholder="Contoh: Tonton video penuhnya di bio"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </details>
           </div>
 
-          <div
-            style={{
-              marginTop: 24,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 16,
-              flexWrap: "wrap",
-            }}
-          >
+          <div className="studio-form-footer">
             <StatusIndicator
               state={selectedClip && selectedAccountIds.length > 0 ? "connected" : "unchecked"}
               customLabel={
                 selectedClip
-                  ? `${selectedAccountIds.length} profil · ${platforms.length} platform`
-                  : "Belum ada video dipilih"
+                  ? scheduleMode === "later" && scheduleSummaryText
+                    ? `Jadwal · ${scheduleSummaryText}`
+                    : `${selectedAccountIds.length} profil · ${platforms.length} platform siap`
+                  : "Pilih klip di sebelah kiri"
               }
             />
             <button

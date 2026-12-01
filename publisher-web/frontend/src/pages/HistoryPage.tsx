@@ -30,6 +30,7 @@ export function HistoryPage({ accounts, onGoToUpload, onNotify }: HistoryPagePro
   const [stateFilter, setStateFilter] = useState("all");
   const [accountFilter, setAccountFilter] = useState("");
   const [busyJobId, setBusyJobId] = useState("");
+  const [cancelTarget, setCancelTarget] = useState<PublishJob | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PublishJob | null>(null);
 
   async function loadJobs() {
@@ -86,6 +87,33 @@ export function HistoryPage({ accounts, onGoToUpload, onNotify }: HistoryPagePro
       );
     } finally {
       setBusyJobId("");
+    }
+  }
+
+  async function confirmCancelJob() {
+    if (!cancelTarget) return;
+    setBusyJobId(cancelTarget.id);
+    try {
+      const res = await api.cancelJob(cancelTarget.id);
+      if (stateFilter === "scheduled" || stateFilter === "processing") {
+        setJobs((prev) => prev.filter((j) => j.id !== cancelTarget.id));
+      } else {
+        setJobs((prev) => prev.map((j) => (j.id === cancelTarget.id ? res.job : j)));
+      }
+      onNotify(
+        res.already_missing
+          ? "Jadwal sudah tidak aktif di server, status diubah ke Dibatalkan"
+          : "Upload berhasil dibatalkan",
+        "success"
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof ApiError ? err.message : "Gagal membatalkan jadwal upload",
+        "error"
+      );
+    } finally {
+      setBusyJobId("");
+      setCancelTarget(null);
     }
   }
 
@@ -224,29 +252,61 @@ export function HistoryPage({ accounts, onGoToUpload, onNotify }: HistoryPagePro
         <div className="list-stack">
           {jobs.map((job) => {
             const canRetry = job.outcomes.some((o) => o.state === "failed") || job.overall_state === "failed";
+            const canCancel = ["scheduled", "queued", "processing"].includes(job.overall_state);
             const busy = busyJobId === job.id;
             return (
               <article key={job.id} className="card">
                 <div className="job-card-header">
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                      <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
-                        {job.title || job.video_name}
-                      </h2>
-                      <StatusIndicator state={job.overall_state} />
+                  <div className="job-card-main">
+                    {job.cover_url ? (
+                      <img
+                        src={job.cover_url}
+                        alt={`Thumbnail ${job.title || job.video_name}`}
+                        className="job-thumb"
+                        width={56}
+                        height={96}
+                        loading="lazy"
+                      />
+                    ) : job.video_url ? (
+                      <video
+                        src={`${job.video_url}#t=0.1`}
+                        className="job-thumb"
+                        muted
+                        playsInline
+                        preload="metadata"
+                        aria-label={`Pratinjau ${job.title || job.video_name}`}
+                      />
+                    ) : (
+                      <div className="job-thumb-placeholder" aria-hidden="true">
+                        9:16
+                      </div>
+                    )}
+
+                    <div className="job-card-info">
+                      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                        <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, lineHeight: 1.3 }}>
+                          {job.title || job.video_name}
+                        </h2>
+                        <StatusIndicator state={job.overall_state} />
+                      </div>
+                      <p className="field-hint" style={{ marginTop: 4 }}>
+                        {job.account_name} · {job.provider === "woopsocial" ? "WoopSocial" : "Upload-Post"} ·{" "}
+                        <span className="mono-text">
+                          {job.scheduled_for
+                            ? `Jadwal ${formatDateTime(job.scheduled_for)}`
+                            : formatDateTime(job.created_at)}
+                        </span>
+                      </p>
+                      {job.video_name ? (
+                        <p className="mono-text" style={{ margin: "6px 0 0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {job.video_name}
+                        </p>
+                      ) : null}
                     </div>
-                    <p className="field-hint" style={{ marginTop: 4 }}>
-                      {job.account_name} · {job.provider === "woopsocial" ? "WoopSocial" : "Upload-Post"} ·{" "}
-                      <span className="mono-text">
-                        {job.scheduled_for
-                          ? `Jadwal ${formatDateTime(job.scheduled_for)}`
-                          : formatDateTime(job.created_at)}
-                      </span>
-                    </p>
                   </div>
 
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    {job.request_id ? (
+                  <div className="job-card-actions">
+                    {job.request_id && job.overall_state !== "cancelled" ? (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
@@ -254,6 +314,16 @@ export function HistoryPage({ accounts, onGoToUpload, onNotify }: HistoryPagePro
                         disabled={busy}
                       >
                         {busy ? "Memeriksa..." : "Cek Status"}
+                      </button>
+                    ) : null}
+                    {canCancel ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger-outline btn-sm"
+                        onClick={() => setCancelTarget(job)}
+                        disabled={busy}
+                      >
+                        Batal Upload
                       </button>
                     ) : null}
                     {canRetry ? (
@@ -318,6 +388,18 @@ export function HistoryPage({ accounts, onGoToUpload, onNotify }: HistoryPagePro
           })}
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(cancelTarget)}
+        title="Batalkan jadwal upload?"
+        description={`Kiriman "${cancelTarget?.title || cancelTarget?.video_name || ""}" (${(cancelTarget?.platforms || []).join(", ")}) akan dibatalkan dari antrean ${cancelTarget?.provider === "woopsocial" ? "WoopSocial" : "Upload-Post"} dan tidak jadi tayang.`}
+        cancelLabel="Tetap Jadwalkan"
+        confirmLabel="Batalkan Upload"
+        destructive
+        busy={Boolean(busyJobId)}
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={confirmCancelJob}
+      />
 
       <ConfirmModal
         open={Boolean(deleteTarget)}

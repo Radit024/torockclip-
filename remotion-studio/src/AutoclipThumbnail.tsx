@@ -15,6 +15,36 @@ const { fontFamily: italicFontFamily } = loadFont("italic", {
   subsets: ["latin"],
 });
 
+const ThumbMedia: React.FC<{
+  readonly src: string;
+  readonly isImage: boolean;
+  readonly trimFrames: number;
+  readonly objectPosition?: string;
+}> = ({ src, isImage, trimFrames, objectPosition }) =>
+  isImage ? (
+    <CanvasImage
+      src={src}
+      style={{
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        ...(objectPosition ? { objectPosition } : {}),
+      }}
+    />
+  ) : (
+    <Video
+      src={src}
+      trimBefore={trimFrames}
+      muted
+      objectFit="cover"
+      style={{
+        width: "100%",
+        height: "100%",
+        ...(objectPosition ? { objectPosition } : {}),
+      }}
+    />
+  );
+
 const ThumbCroppedRect: React.FC<{
   readonly src: string;
   readonly isImage: boolean;
@@ -106,6 +136,8 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
   bottomFocusX,
   bottomFocusY,
   bottomZoom,
+  bottomFit,
+  splitOrder,
   headline,
   subline,
   accentColor,
@@ -154,18 +186,28 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
   return (
     <AbsoluteFill style={{ backgroundColor: "#0D0F14", overflow: "hidden" }}>
       {src ? (
-        mode === "gaming_split" ? (
+        mode === "gaming_split" ? (() => {
+          const cleanW = defaultFacecam.x > 0.72 ? defaultFacecam.x : 1.0;
+          const isFullExact = bottomFit === "full_exact";
+          const isGameTop = splitOrder === "game_top";
+          const exactBotH = Math.round(1080 / ((1920 * cleanW) / 1080));
+          const faceH = isGameTop ? 960 : isFullExact ? 1920 - exactBotH : 730;
+          const botH = 1920 - faceH;
+          const faceTopPx = isGameTop ? botH : 0;
+          const gameTopPx = isGameTop ? 0 : faceH;
+          return (
           <>
-            {/* Top 38% (730px): Crisp facecam reaction (zero QR bleed) */}
+            {/* Facecam panel */}
             <div
               style={{
                 position: "absolute",
-                top: 0,
+                top: faceTopPx,
                 left: 0,
                 width: 1080,
-                height: 730,
+                height: faceH,
                 overflow: "hidden",
-                borderBottom: "6px solid rgba(0,0,0,0.95)",
+                borderBottom: isGameTop ? undefined : "6px solid rgba(0,0,0,0.95)",
+                borderTop: isGameTop ? "6px solid rgba(0,0,0,0.95)" : undefined,
               }}
             >
               <ThumbCroppedRect
@@ -174,68 +216,153 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
                 trimFrames={trimFrames}
                 rect={defaultFacecam}
                 containerWidth={1080}
-                containerHeight={730}
-                zoom={topZoom}
+                containerHeight={faceH}
+                zoom={isFullExact ? Math.min(topZoom, 1.03) : topZoom}
                 filter={enhanceFilter}
               />
             </div>
 
-            {/* Bottom 62% (1190px): Peak GTA 6 gameplay action */}
+            {/* Gameplay panel */}
             <div
               style={{
                 position: "absolute",
-                top: 730,
+                top: gameTopPx,
                 left: 0,
                 width: 1080,
-                height: 1190,
+                height: botH,
                 overflow: "hidden",
               }}
             >
-              <div
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  transformOrigin: `${Math.round(bottomFocusX * 100)}% ${Math.round(bottomFocusY * 100)}%`,
-                  scale: `${bottomZoom}`,
-                  filter: enhanceFilter,
-                }}
-              >
-                {isImage ? (
-                  <CanvasImage
-                    src={src}
+              {isFullExact ? (
+                <ThumbCroppedRect
+                  src={src}
+                  isImage={isImage}
+                  trimFrames={trimFrames}
+                  rect={{ x: 0, y: 0, w: cleanW, h: 1.0 }}
+                  containerWidth={1080}
+                  containerHeight={botH}
+                  zoom={1.0}
+                  filter={enhanceFilter}
+                />
+              ) : bottomFit === "contain_blur" ? (() => {
+                const panelH = exactBotH;
+                return (
+                  <>
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        filter: "blur(26px) brightness(0.5)",
+                        scale: "1.18",
+                      }}
+                    >
+                      {isImage ? (
+                        <CanvasImage
+                          src={src}
+                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        />
+                      ) : (
+                        <Video
+                          src={src}
+                          trimBefore={trimFrames}
+                          muted
+                          objectFit="cover"
+                          style={{ width: "100%", height: "100%" }}
+                        />
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: 72,
+                        left: 0,
+                        width: 1080,
+                        height: panelH,
+                        overflow: "hidden",
+                        boxShadow: "0 18px 48px rgba(0,0,0,0.7)",
+                        filter: enhanceFilter,
+                      }}
+                    >
+                      <ThumbCroppedRect
+                        src={src}
+                        isImage={isImage}
+                        trimFrames={trimFrames}
+                        rect={{ x: 0, y: 0, w: cleanW, h: 1.0 }}
+                        containerWidth={1080}
+                        containerHeight={panelH}
+                        zoom={1.0}
+                      />
+                    </div>
+                  </>
+                );
+              })() : (() => {
+                const srcW = 1920;
+                const srcH = 1080;
+                const cleanSrcW = srcW * cleanW;
+                const effScale = Math.max(1080 / cleanSrcW, botH / srcH) * bottomZoom;
+                const vidW = srcW * effScale;
+                const vidH = srcH * effScale;
+                const cleanVidW = cleanSrcW * effScale;
+                const maxPanX = Math.max(0, cleanVidW - 1080);
+                const maxPanY = Math.max(0, vidH - botH);
+                const left = -Math.min(1, Math.max(0, bottomFocusX)) * maxPanX;
+                const top = -Math.min(1, Math.max(0, bottomFocusY)) * maxPanY;
+                return (
+                  <div
                     style={{
-                      width: "100%",
-                      height: "100%",
-                      objectFit: "cover",
-                      objectPosition: `${Math.round(bottomFocusX * 100)}% ${Math.round(bottomFocusY * 100)}%`,
+                      position: "relative",
+                      width: 1080,
+                      height: botH,
+                      overflow: "hidden",
+                      filter: enhanceFilter,
                     }}
-                  />
-                ) : (
-                  <Video
-                    src={src}
-                    trimBefore={trimFrames}
-                    muted
-                    objectFit="cover"
-                    style={{
-                      width: "100%",
-                      height: "100%",
-                      objectPosition: `${Math.round(bottomFocusX * 100)}% ${Math.round(bottomFocusY * 100)}%`,
-                    }}
-                  />
-                )}
-              </div>
+                  >
+                    {isImage ? (
+                      <CanvasImage
+                        src={src}
+                        style={{
+                          position: "absolute",
+                          left,
+                          top,
+                          width: vidW,
+                          height: vidH,
+                          maxWidth: "none",
+                          maxHeight: "none",
+                        }}
+                      />
+                    ) : (
+                      <Video
+                        src={src}
+                        trimBefore={trimFrames}
+                        muted
+                        style={{
+                          position: "absolute",
+                          left,
+                          top,
+                          width: vidW,
+                          height: vidH,
+                          maxWidth: "none",
+                          maxHeight: "none",
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Seam contrast band & subtle outer vignette so typography pops cleanly */}
             <AbsoluteFill
               style={{
-                background:
-                  "linear-gradient(180deg, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0.68) 38%, rgba(0,0,0,0.52) 47%, rgba(0,0,0,0) 60%, rgba(0,0,0,0.34) 100%)",
+                background: isFullExact
+                  ? "linear-gradient(180deg, rgba(0,0,0,0.18) 0%, rgba(0,0,0,0) 24%, rgba(0,0,0,0.68) 62%, rgba(0,0,0,0) 76%, rgba(0,0,0,0.22) 100%)"
+                  : "linear-gradient(180deg, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0.68) 38%, rgba(0,0,0,0.52) 47%, rgba(0,0,0,0) 60%, rgba(0,0,0,0.34) 100%)",
                 pointerEvents: "none",
               }}
             />
           </>
-        ) : mode === "split_duo" ? (
+          );
+        })() : mode === "split_duo" ? (
           <>
             {/* Top half */}
             <div
@@ -258,16 +385,11 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
                   filter: enhanceFilter,
                 }}
               >
-                <Video
+                <ThumbMedia
                   src={src}
-                  trimBefore={trimFrames}
-                  muted
-                  objectFit="cover"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    objectPosition: `${Math.round(topFocusX * 100)}% ${Math.round(topFocusY * 100)}%`,
-                  }}
+                  isImage={isImage}
+                  trimFrames={trimFrames}
+                  objectPosition={`${Math.round(topFocusX * 100)}% ${Math.round(topFocusY * 100)}%`}
                 />
               </div>
             </div>
@@ -292,16 +414,11 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
                   filter: enhanceFilter,
                 }}
               >
-                <Video
+                <ThumbMedia
                   src={src}
-                  trimBefore={trimFrames}
-                  muted
-                  objectFit="cover"
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    objectPosition: `${Math.round(bottomFocusX * 100)}% ${Math.round(bottomFocusY * 100)}%`,
-                  }}
+                  isImage={isImage}
+                  trimFrames={trimFrames}
+                  objectPosition={`${Math.round(bottomFocusX * 100)}% ${Math.round(bottomFocusY * 100)}%`}
                 />
               </div>
             </div>
@@ -320,12 +437,10 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
             <AbsoluteFill
               style={{ filter: "blur(28px) brightness(0.5)", scale: "1.18" }}
             >
-              <Video
+              <ThumbMedia
                 src={src}
-                trimBefore={trimFrames}
-                muted
-                objectFit="cover"
-                style={{ width: "100%", height: "100%" }}
+                isImage={isImage}
+                trimFrames={trimFrames}
               />
             </AbsoluteFill>
             <AbsoluteFill
@@ -340,12 +455,10 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
                   filter: enhanceFilter,
                 }}
               >
-                <Video
+                <ThumbMedia
                   src={src}
-                  trimBefore={trimFrames}
-                  muted
-                  objectFit="cover"
-                  style={{ width: "100%", height: "100%" }}
+                  isImage={isImage}
+                  trimFrames={trimFrames}
                 />
               </div>
             </AbsoluteFill>
@@ -359,16 +472,11 @@ export const AutoclipThumbnail: React.FC<AutoclipThumbnailProps> = ({
                 filter: enhanceFilter,
               }}
             >
-              <Video
+              <ThumbMedia
                 src={src}
-                trimBefore={trimFrames}
-                muted
-                objectFit="cover"
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectPosition: `${Math.round(focusX * 100)}% ${Math.round(focusY * 100)}%`,
-                }}
+                isImage={isImage}
+                trimFrames={trimFrames}
+                objectPosition={`${Math.round(focusX * 100)}% ${Math.round(focusY * 100)}%`}
               />
             </AbsoluteFill>
             <AbsoluteFill

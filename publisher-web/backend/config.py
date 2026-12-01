@@ -11,9 +11,36 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = BASE_DIR.parent
 
+
+def _load_dotenv_file(env_path: Path) -> None:
+    """Muat file .env lokal jika ada tanpa menimpa variabel lingkungan yang sudah diset."""
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = value
+    except OSError:
+        pass
+
+
+_load_dotenv_file(BASE_DIR / ".env")
+
 DATA_DIR = Path(os.environ.get("AUTOCLIP_DATA_DIR", str(BASE_DIR / "data"))).resolve()
 UPLOAD_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "publisher.db"
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+IS_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+VPS_SERVER_URL = os.environ.get("VPS_SERVER_URL", "").strip().rstrip("/")
 
 DEFAULT_PROJECTS_DIR = WORKSPACE_ROOT / "projects"
 PROJECTS_DIR = Path(
@@ -24,6 +51,8 @@ FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
 
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "").strip()
 WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "").strip()
+DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+DISCORD_CAMPAIGN_CHANNEL_ID = os.environ.get("DISCORD_CAMPAIGN_CHANNEL_ID", "").strip()
 CORS_ORIGINS = [
     origin.strip().rstrip("/")
     for origin in os.environ.get("CORS_ORIGINS", "").split(",")

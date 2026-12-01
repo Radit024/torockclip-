@@ -1,4 +1,4 @@
-"""Lapisan SQLite untuk akun aggregator, riwayat publish, dan pengaturan."""
+"""Lapisan database dual-engine (Supabase Postgres + fallback SQLite lokal)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,22 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from .config import DB_PATH, ensure_dirs
+from .config import DATABASE_URL, DB_PATH, IS_POSTGRES, ensure_dirs
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - hanya dibutuhkan jika DATABASE_URL diset
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
+
+
+def is_postgres() -> bool:
+    return IS_POSTGRES
+
+
+def db_engine_name() -> str:
+    return "supabase_postgres" if IS_POSTGRES else "sqlite"
 
 
 def utc_now_iso() -> str:
@@ -23,8 +38,80 @@ def mask_key(api_key: str) -> str:
     return f"{clean[:4]}••••{clean[-4:]}"
 
 
+def _qmark_to_pyformat(sql: str, has_params: bool) -> str:
+    """Ubah placeholder '?' bergaya SQLite menjadi '%s' untuk psycopg tanpa merusak literal string."""
+    if not has_params and "?" not in sql:
+        return sql
+    out: list[str] = []
+    in_single = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        elif ch == "%" and has_params:
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _PgConnWrapper:
+    """Adapter ringan agar query SQLite-style tetap berjalan mulus di Supabase Postgres."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = None) -> Any:
+        has_params = params is not None
+        pg_sql = _qmark_to_pyformat(sql, has_params=has_params)
+        if has_params:
+            return self._conn.execute(pg_sql, params)
+        return self._conn.execute(pg_sql)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
+def get_conn() -> Iterator[Any]:
+    if IS_POSTGRES:
+        if psycopg is None or dict_row is None:
+            raise RuntimeError(
+                "Paket psycopg belum terpasang. Jalankan pip install 'psycopg[binary]>=3.2.0'."
+            )
+        raw_conn = psycopg.connect(
+            DATABASE_URL,
+            row_factory=dict_row,
+            connect_timeout=10,
+            prepare_threshold=None,
+        )
+        conn = _PgConnWrapper(raw_conn)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
     ensure_dirs()
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -32,130 +119,337 @@ def get_conn() -> Iterator[sqlite3.Connection]:
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
 
+_POSTGRES_DDL_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK (provider IN ('woopsocial', 'uploadpost')),
+        api_key TEXT NOT NULL,
+        external_id TEXT NOT NULL DEFAULT '',
+        connected_platforms TEXT NOT NULL DEFAULT '[]',
+        social_accounts_json TEXT NOT NULL DEFAULT '[]',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        last_checked_at TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'unchecked',
+        status_message TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS publish_jobs (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        account_name TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        video_path TEXT NOT NULL,
+        video_name TEXT NOT NULL,
+        cover_path TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        caption TEXT NOT NULL DEFAULT '',
+        tiktok_caption TEXT NOT NULL DEFAULT '',
+        instagram_caption TEXT NOT NULL DEFAULT '',
+        platforms_json TEXT NOT NULL DEFAULT '[]',
+        options_json TEXT NOT NULL DEFAULT '{}',
+        scheduled_for TEXT NOT NULL DEFAULT '',
+        request_id TEXT NOT NULL DEFAULT '',
+        media_id TEXT NOT NULL DEFAULT '',
+        overall_state TEXT NOT NULL DEFAULT 'queued',
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS job_outcomes (
+        id SERIAL PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES publish_jobs(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued',
+        post_id TEXT NOT NULL DEFAULT '',
+        post_url TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        UNIQUE(job_id, platform)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS clip_jobs (
+        id TEXT PRIMARY KEY,
+        youtube_url TEXT NOT NULL,
+        video_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        thumbnail_url TEXT NOT NULL DEFAULT '',
+        source_mode TEXT NOT NULL DEFAULT 'video',
+        start_time TEXT NOT NULL DEFAULT '',
+        end_time TEXT NOT NULL DEFAULT '',
+        live_duration INTEGER NOT NULL DEFAULT 0,
+        target_clips INTEGER NOT NULL DEFAULT 4,
+        aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+        clip_style TEXT NOT NULL DEFAULT 'clean',
+        notes TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'queued',
+        progress_pct INTEGER NOT NULL DEFAULT 0,
+        status_message TEXT NOT NULL DEFAULT 'Menunggu laptop aktif',
+        result_clips_json TEXT NOT NULL DEFAULT '[]',
+        worker_name TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS worker_heartbeats (
+        worker_name TEXT PRIMARY KEY,
+        hostname TEXT NOT NULL DEFAULT '',
+        gpu_info TEXT NOT NULL DEFAULT '',
+        current_job_id TEXT NOT NULL DEFAULT '',
+        last_seen_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS clip_markers (
+        clip_key TEXT PRIMARY KEY,
+        manual_uploaded INTEGER NOT NULL DEFAULT 0,
+        channel_override TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS monitored_channels (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        handle TEXT NOT NULL DEFAULT '',
+        channel_url TEXT NOT NULL,
+        is_live INTEGER NOT NULL DEFAULT 0,
+        live_video_id TEXT NOT NULL DEFAULT '',
+        live_title TEXT NOT NULL DEFAULT '',
+        live_url TEXT NOT NULL DEFAULT '',
+        live_thumbnail TEXT NOT NULL DEFAULT '',
+        last_notified_video_id TEXT NOT NULL DEFAULT '',
+        recent_videos_json TEXT NOT NULL DEFAULT '[]',
+        last_checked_at TEXT NOT NULL DEFAULT '',
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS motion_campaigns (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        source_channel TEXT NOT NULL DEFAULT 'Discord Motion Clip',
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'watching', 'joined', 'closed')),
+        payout_rate TEXT NOT NULL DEFAULT '',
+        min_views TEXT NOT NULL DEFAULT '',
+        max_payout TEXT NOT NULL DEFAULT '',
+        budget_info TEXT NOT NULL DEFAULT '',
+        platforms_json TEXT NOT NULL DEFAULT '["tiktok","instagram"]',
+        requirements TEXT NOT NULL DEFAULT '',
+        deadline TEXT NOT NULL DEFAULT '',
+        source_url TEXT NOT NULL DEFAULT '',
+        campaign_url TEXT NOT NULL DEFAULT '',
+        raw_brief TEXT NOT NULL DEFAULT '',
+        linked_channel_id TEXT NOT NULL DEFAULT '',
+        external_message_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "ALTER TABLE clip_jobs ADD COLUMN IF NOT EXISTS clip_style TEXT NOT NULL DEFAULT 'clean'",
+    "CREATE INDEX IF NOT EXISTS idx_publish_jobs_created_at ON publish_jobs (created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_job_outcomes_job_id ON job_outcomes (job_id)",
+    "CREATE INDEX IF NOT EXISTS idx_clip_jobs_state_created ON clip_jobs (state, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_motion_campaigns_ext_msg ON motion_campaigns (external_message_id)",
+)
+
+_RLS_TABLES: tuple[str, ...] = (
+    "accounts",
+    "publish_jobs",
+    "job_outcomes",
+    "app_settings",
+    "clip_jobs",
+    "worker_heartbeats",
+    "clip_markers",
+    "monitored_channels",
+    "motion_campaigns",
+)
+
+
 def init_db() -> None:
     with get_conn() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS accounts (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                provider TEXT NOT NULL CHECK (provider IN ('woopsocial', 'uploadpost')),
-                api_key TEXT NOT NULL,
-                external_id TEXT NOT NULL DEFAULT '',
-                connected_platforms TEXT NOT NULL DEFAULT '[]',
-                social_accounts_json TEXT NOT NULL DEFAULT '[]',
-                is_default INTEGER NOT NULL DEFAULT 0,
-                last_checked_at TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'unchecked',
-                status_message TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
+        if IS_POSTGRES:
+            for stmt in _POSTGRES_DDL_STATEMENTS:
+                conn.execute(stmt)
+            # Kunci semua tabel dari PostgREST anon/authenticated karena menyimpan API key & token
+            for tbl in _RLS_TABLES:
+                conn.execute(f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY")
+        else:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS accounts (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    provider TEXT NOT NULL CHECK (provider IN ('woopsocial', 'uploadpost')),
+                    api_key TEXT NOT NULL,
+                    external_id TEXT NOT NULL DEFAULT '',
+                    connected_platforms TEXT NOT NULL DEFAULT '[]',
+                    social_accounts_json TEXT NOT NULL DEFAULT '[]',
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    last_checked_at TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'unchecked',
+                    status_message TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS publish_jobs (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                account_name TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                video_path TEXT NOT NULL,
-                video_name TEXT NOT NULL,
-                cover_path TEXT NOT NULL DEFAULT '',
-                title TEXT NOT NULL DEFAULT '',
-                caption TEXT NOT NULL DEFAULT '',
-                tiktok_caption TEXT NOT NULL DEFAULT '',
-                instagram_caption TEXT NOT NULL DEFAULT '',
-                platforms_json TEXT NOT NULL DEFAULT '[]',
-                options_json TEXT NOT NULL DEFAULT '{}',
-                scheduled_for TEXT NOT NULL DEFAULT '',
-                request_id TEXT NOT NULL DEFAULT '',
-                media_id TEXT NOT NULL DEFAULT '',
-                overall_state TEXT NOT NULL DEFAULT 'queued',
-                error_message TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS publish_jobs (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    account_name TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    video_path TEXT NOT NULL,
+                    video_name TEXT NOT NULL,
+                    cover_path TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    caption TEXT NOT NULL DEFAULT '',
+                    tiktok_caption TEXT NOT NULL DEFAULT '',
+                    instagram_caption TEXT NOT NULL DEFAULT '',
+                    platforms_json TEXT NOT NULL DEFAULT '[]',
+                    options_json TEXT NOT NULL DEFAULT '{}',
+                    scheduled_for TEXT NOT NULL DEFAULT '',
+                    request_id TEXT NOT NULL DEFAULT '',
+                    media_id TEXT NOT NULL DEFAULT '',
+                    overall_state TEXT NOT NULL DEFAULT 'queued',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS job_outcomes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id TEXT NOT NULL REFERENCES publish_jobs(id) ON DELETE CASCADE,
-                platform TEXT NOT NULL,
-                state TEXT NOT NULL DEFAULT 'queued',
-                post_id TEXT NOT NULL DEFAULT '',
-                post_url TEXT NOT NULL DEFAULT '',
-                error TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL,
-                UNIQUE(job_id, platform)
-            );
+                CREATE TABLE IF NOT EXISTS job_outcomes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL REFERENCES publish_jobs(id) ON DELETE CASCADE,
+                    platform TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    post_id TEXT NOT NULL DEFAULT '',
+                    post_url TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(job_id, platform)
+                );
 
-            CREATE TABLE IF NOT EXISTS app_settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS clip_jobs (
-                id TEXT PRIMARY KEY,
-                youtube_url TEXT NOT NULL,
-                video_id TEXT NOT NULL DEFAULT '',
-                title TEXT NOT NULL DEFAULT '',
-                thumbnail_url TEXT NOT NULL DEFAULT '',
-                source_mode TEXT NOT NULL DEFAULT 'video',
-                start_time TEXT NOT NULL DEFAULT '',
-                end_time TEXT NOT NULL DEFAULT '',
-                live_duration INTEGER NOT NULL DEFAULT 0,
-                target_clips INTEGER NOT NULL DEFAULT 4,
-                aspect_ratio TEXT NOT NULL DEFAULT '9:16',
-                clip_style TEXT NOT NULL DEFAULT 'clean',
-                notes TEXT NOT NULL DEFAULT '',
-                state TEXT NOT NULL DEFAULT 'queued',
-                progress_pct INTEGER NOT NULL DEFAULT 0,
-                status_message TEXT NOT NULL DEFAULT 'Menunggu laptop aktif',
-                result_clips_json TEXT NOT NULL DEFAULT '[]',
-                worker_name TEXT NOT NULL DEFAULT '',
-                error_message TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS clip_jobs (
+                    id TEXT PRIMARY KEY,
+                    youtube_url TEXT NOT NULL,
+                    video_id TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    source_mode TEXT NOT NULL DEFAULT 'video',
+                    start_time TEXT NOT NULL DEFAULT '',
+                    end_time TEXT NOT NULL DEFAULT '',
+                    live_duration INTEGER NOT NULL DEFAULT 0,
+                    target_clips INTEGER NOT NULL DEFAULT 4,
+                    aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+                    clip_style TEXT NOT NULL DEFAULT 'clean',
+                    notes TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    progress_pct INTEGER NOT NULL DEFAULT 0,
+                    status_message TEXT NOT NULL DEFAULT 'Menunggu laptop aktif',
+                    result_clips_json TEXT NOT NULL DEFAULT '[]',
+                    worker_name TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS worker_heartbeats (
-                worker_name TEXT PRIMARY KEY,
-                hostname TEXT NOT NULL DEFAULT '',
-                gpu_info TEXT NOT NULL DEFAULT '',
-                current_job_id TEXT NOT NULL DEFAULT '',
-                last_seen_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS worker_heartbeats (
+                    worker_name TEXT PRIMARY KEY,
+                    hostname TEXT NOT NULL DEFAULT '',
+                    gpu_info TEXT NOT NULL DEFAULT '',
+                    current_job_id TEXT NOT NULL DEFAULT '',
+                    last_seen_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS clip_markers (
-                clip_key TEXT PRIMARY KEY,
-                manual_uploaded INTEGER NOT NULL DEFAULT 0,
-                channel_override TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS clip_markers (
+                    clip_key TEXT PRIMARY KEY,
+                    manual_uploaded INTEGER NOT NULL DEFAULT 0,
+                    channel_override TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS monitored_channels (
-                id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                handle TEXT NOT NULL DEFAULT '',
-                channel_url TEXT NOT NULL,
-                is_live INTEGER NOT NULL DEFAULT 0,
-                live_video_id TEXT NOT NULL DEFAULT '',
-                live_title TEXT NOT NULL DEFAULT '',
-                live_url TEXT NOT NULL DEFAULT '',
-                live_thumbnail TEXT NOT NULL DEFAULT '',
-                last_notified_video_id TEXT NOT NULL DEFAULT '',
-                recent_videos_json TEXT NOT NULL DEFAULT '[]',
-                last_checked_at TEXT NOT NULL DEFAULT '',
-                last_error TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            """
-        )
+                CREATE TABLE IF NOT EXISTS monitored_channels (
+                    id TEXT PRIMARY KEY,
+                    channel_id TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    handle TEXT NOT NULL DEFAULT '',
+                    channel_url TEXT NOT NULL,
+                    is_live INTEGER NOT NULL DEFAULT 0,
+                    live_video_id TEXT NOT NULL DEFAULT '',
+                    live_title TEXT NOT NULL DEFAULT '',
+                    live_url TEXT NOT NULL DEFAULT '',
+                    live_thumbnail TEXT NOT NULL DEFAULT '',
+                    last_notified_video_id TEXT NOT NULL DEFAULT '',
+                    recent_videos_json TEXT NOT NULL DEFAULT '[]',
+                    last_checked_at TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS motion_campaigns (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    source_channel TEXT NOT NULL DEFAULT 'Discord Motion Clip',
+                    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'watching', 'joined', 'closed')),
+                    payout_rate TEXT NOT NULL DEFAULT '',
+                    min_views TEXT NOT NULL DEFAULT '',
+                    max_payout TEXT NOT NULL DEFAULT '',
+                    budget_info TEXT NOT NULL DEFAULT '',
+                    platforms_json TEXT NOT NULL DEFAULT '["tiktok","instagram"]',
+                    requirements TEXT NOT NULL DEFAULT '',
+                    deadline TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    campaign_url TEXT NOT NULL DEFAULT '',
+                    raw_brief TEXT NOT NULL DEFAULT '',
+                    linked_channel_id TEXT NOT NULL DEFAULT '',
+                    external_message_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            # Migrasi ringan untuk DB SQLite lama yang belum punya kolom clip_style
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(clip_jobs)").fetchall()
+            }
+            if "clip_style" not in cols:
+                conn.execute(
+                    "ALTER TABLE clip_jobs ADD COLUMN clip_style TEXT NOT NULL DEFAULT 'clean'"
+                )
+
         defaults = {
             "default_provider": "woopsocial",
             "default_hashtags": "#klip #reels #tiktokindonesia",
@@ -164,24 +458,19 @@ def init_db() -> None:
             "default_timezone": "Asia/Jakarta",
             "monitor_interval_minutes": "5",
             "live_webhook_url": "",
+            "discord_campaign_channel_id": "",
+            "discord_bot_token": "",
+            "remote_vps_url": "",
+            "remote_vps_token": "",
         }
         for key, value in defaults.items():
             conn.execute(
-                "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)",
+                "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
                 (key, value),
             )
-        # Migrasi ringan untuk DB lama yang belum punya kolom clip_style
-        cols = {
-            r["name"]
-            for r in conn.execute("PRAGMA table_info(clip_jobs)").fetchall()
-        }
-        if "clip_style" not in cols:
-            conn.execute(
-                "ALTER TABLE clip_jobs ADD COLUMN clip_style TEXT NOT NULL DEFAULT 'clean'"
-            )
 
 
-def _serialize_account(row: sqlite3.Row, *, include_secret: bool = False) -> dict[str, Any]:
+def _serialize_account(row: Any, *, include_secret: bool = False) -> dict[str, Any]:
     data = {
         "id": row["id"],
         "name": row["name"],
@@ -236,7 +525,7 @@ def create_account(
     now = utc_now_iso()
     account_id = f"acc_{uuid.uuid4().hex[:10]}"
     with get_conn() as conn:
-        existing_count = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        existing_count = conn.execute("SELECT COUNT(*) AS cnt FROM accounts").fetchone()["cnt"]
         make_default = 1 if (is_default or existing_count == 0) else 0
         if make_default:
             conn.execute("UPDATE accounts SET is_default = 0")
@@ -318,8 +607,8 @@ def delete_account(account_id: str) -> bool:
         cur = conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
         if cur.rowcount > 0:
             has_default = conn.execute(
-                "SELECT COUNT(*) FROM accounts WHERE is_default = 1"
-            ).fetchone()[0]
+                "SELECT COUNT(*) AS cnt FROM accounts WHERE is_default = 1"
+            ).fetchone()["cnt"]
             if not has_default:
                 first = conn.execute(
                     "SELECT id FROM accounts ORDER BY created_at ASC LIMIT 1"
@@ -333,7 +622,7 @@ def delete_account(account_id: str) -> bool:
     return False
 
 
-def _serialize_job(row: sqlite3.Row, outcomes: list[sqlite3.Row]) -> dict[str, Any]:
+def _serialize_job(row: Any, outcomes: list[Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
         "account_id": row["account_id"],
@@ -374,10 +663,14 @@ def compute_overall_state(outcomes: list[dict[str, Any]], scheduled_for: str = "
     if not outcomes:
         return "scheduled" if scheduled_for else "queued"
     states = [str(o.get("state") or "queued") for o in outcomes]
+    if all(s == "cancelled" for s in states):
+        return "cancelled"
     if all(s == "published" for s in states):
         return "published"
-    if all(s in ("failed", "skipped") for s in states):
-        return "failed"
+    if all(s in ("failed", "skipped", "cancelled") for s in states):
+        if any(s == "failed" for s in states):
+            return "failed"
+        return "cancelled" if any(s == "cancelled" for s in states) else "failed"
     if any(s in ("processing", "queued") for s in states):
         if scheduled_for and all(s == "queued" for s in states):
             return "scheduled"
@@ -453,9 +746,15 @@ def create_job(
         for o in outcomes:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO job_outcomes (
+                INSERT INTO job_outcomes (
                     job_id, platform, state, post_id, post_url, error, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (job_id, platform) DO UPDATE SET
+                    state = excluded.state,
+                    post_id = excluded.post_id,
+                    post_url = excluded.post_url,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
                 """,
                 (
                     job_id,
@@ -541,9 +840,15 @@ def update_job_outcomes(
         for o in outcomes:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO job_outcomes (
+                INSERT INTO job_outcomes (
                     job_id, platform, state, post_id, post_url, error, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (job_id, platform) DO UPDATE SET
+                    state = excluded.state,
+                    post_id = excluded.post_id,
+                    post_url = excluded.post_url,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
                 """,
                 (
                     job_id,
@@ -555,6 +860,36 @@ def update_job_outcomes(
                     now,
                 ),
             )
+    return get_job(job_id)
+
+
+def mark_job_cancelled(job_id: str, note: str = "") -> dict[str, Any] | None:
+    existing = get_job(job_id)
+    if not existing:
+        return None
+    now = utc_now_iso()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE job_outcomes
+            SET state = 'cancelled', error = '', updated_at = ?
+            WHERE job_id = ? AND state != 'published'
+            """,
+            (now, job_id),
+        )
+        outcomes = conn.execute(
+            "SELECT * FROM job_outcomes WHERE job_id = ?", (job_id,)
+        ).fetchall()
+        has_published = any(str(o["state"]) == "published" for o in outcomes)
+        overall = "partial" if has_published else "cancelled"
+        conn.execute(
+            """
+            UPDATE publish_jobs
+            SET overall_state = ?, error_message = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (overall, note.strip(), now, job_id),
+        )
     return get_job(job_id)
 
 
@@ -579,12 +914,16 @@ def update_settings(values: dict[str, Any]) -> dict[str, str]:
         "default_timezone",
         "monitor_interval_minutes",
         "live_webhook_url",
+        "discord_campaign_channel_id",
+        "discord_bot_token",
+        "remote_vps_url",
+        "remote_vps_token",
     }
     with get_conn() as conn:
         for k, v in values.items():
             if k in allowed:
                 conn.execute(
-                    "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                     (k, str(v)),
                 )
     return get_settings()
@@ -593,7 +932,7 @@ def update_settings(values: dict[str, Any]) -> dict[str, str]:
 # ---- Clip Jobs & Local GPU Worker Heartbeats -------------------------------
 
 
-def _serialize_clip_job(row: sqlite3.Row) -> dict[str, Any]:
+def _serialize_clip_job(row: Any) -> dict[str, Any]:
     return {
         "id": row["id"],
         "youtube_url": row["youtube_url"],
@@ -951,7 +1290,10 @@ def upsert_clip_marker(
 # ---- Monitored YouTube Live Channels ---------------------------------------
 
 
-def _serialize_channel(row: sqlite3.Row) -> dict[str, Any]:
+def _serialize_channel(
+    row: Any,
+    linked_campaigns: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     return {
         "id": row["id"],
         "channel_id": row["channel_id"],
@@ -965,6 +1307,7 @@ def _serialize_channel(row: sqlite3.Row) -> dict[str, Any]:
         "live_thumbnail": row["live_thumbnail"],
         "last_notified_video_id": row["last_notified_video_id"],
         "recent_videos": json.loads(row["recent_videos_json"] or "[]"),
+        "linked_campaigns": linked_campaigns if linked_campaigns is not None else [],
         "last_checked_at": row["last_checked_at"],
         "last_error": row["last_error"],
         "created_at": row["created_at"],
@@ -972,12 +1315,36 @@ def _serialize_channel(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _linked_campaigns_map(conn: Any) -> dict[str, list[dict[str, str]]]:
+    rows = conn.execute(
+        """
+        SELECT id, title, status, payout_rate, linked_channel_id
+        FROM motion_campaigns
+        WHERE linked_channel_id != '' AND status != 'closed'
+        ORDER BY updated_at DESC
+        """
+    ).fetchall()
+    mapping: dict[str, list[dict[str, str]]] = {}
+    for r in rows:
+        cid = str(r["linked_channel_id"])
+        mapping.setdefault(cid, []).append(
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "status": r["status"],
+                "payout_rate": r["payout_rate"],
+            }
+        )
+    return mapping
+
+
 def list_monitored_channels() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM monitored_channels ORDER BY is_live DESC, name ASC"
         ).fetchall()
-    return [_serialize_channel(r) for r in rows]
+        camp_map = _linked_campaigns_map(conn)
+    return [_serialize_channel(r, camp_map.get(r["id"], [])) for r in rows]
 
 
 def get_monitored_channel(row_id: str) -> dict[str, Any] | None:
@@ -985,7 +1352,10 @@ def get_monitored_channel(row_id: str) -> dict[str, Any] | None:
         row = conn.execute(
             "SELECT * FROM monitored_channels WHERE id = ?", (row_id,)
         ).fetchone()
-    return _serialize_channel(row) if row else None
+        if not row:
+            return None
+        camp_map = _linked_campaigns_map(conn)
+    return _serialize_channel(row, camp_map.get(row["id"], []))
 
 
 def upsert_monitored_channel(
@@ -1059,7 +1429,8 @@ def upsert_monitored_channel(
         row = conn.execute(
             "SELECT * FROM monitored_channels WHERE id = ?", (row_id,)
         ).fetchone()
-    return _serialize_channel(row)
+        camp_map = _linked_campaigns_map(conn)
+    return _serialize_channel(row, camp_map.get(row["id"], []))
 
 
 def update_monitored_channel_scan(
@@ -1113,13 +1484,251 @@ def update_monitored_channel_scan(
         row = conn.execute(
             "SELECT * FROM monitored_channels WHERE id = ?", (row_id,)
         ).fetchone()
-    return _serialize_channel(row) if row else None
+        camp_map = _linked_campaigns_map(conn)
+    return _serialize_channel(row, camp_map.get(row["id"], [])) if row else None
 
 
 def delete_monitored_channel(row_id: str) -> bool:
     with get_conn() as conn:
+        conn.execute(
+            "UPDATE motion_campaigns SET linked_channel_id = '' WHERE linked_channel_id = ?",
+            (row_id,),
+        )
         cur = conn.execute("DELETE FROM monitored_channels WHERE id = ?", (row_id,))
         return cur.rowcount > 0
+
+
+# ---- Motion Clip Campaigns Screener ----------------------------------------
+
+
+def _serialize_campaign(
+    row: Any,
+    channel_lookup: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    linked_id = str(row["linked_channel_id"] or "")
+    linked_ch = (channel_lookup or {}).get(linked_id) if linked_id else None
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "source_channel": row["source_channel"],
+        "status": row["status"],
+        "payout_rate": row["payout_rate"],
+        "min_views": row["min_views"],
+        "max_payout": row["max_payout"],
+        "budget_info": row["budget_info"],
+        "platforms": json.loads(row["platforms_json"] or "[]"),
+        "requirements": row["requirements"],
+        "deadline": row["deadline"],
+        "source_url": row["source_url"],
+        "campaign_url": row["campaign_url"],
+        "raw_brief": row["raw_brief"],
+        "linked_channel_id": linked_id,
+        "linked_channel_name": linked_ch["name"] if linked_ch else "",
+        "linked_channel_is_live": bool(linked_ch["is_live"]) if linked_ch else False,
+        "external_message_id": row["external_message_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _channel_lookup_map(conn: Any) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, name, is_live FROM monitored_channels"
+    ).fetchall()
+    return {
+        r["id"]: {"id": r["id"], "name": r["name"], "is_live": bool(r["is_live"])}
+        for r in rows
+    }
+
+
+def list_motion_campaigns(status: str = "") -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status and status != "all":
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM motion_campaigns
+            {where}
+            ORDER BY
+                CASE status
+                    WHEN 'joined' THEN 0
+                    WHEN 'active' THEN 1
+                    WHEN 'watching' THEN 2
+                    ELSE 3
+                END ASC,
+                updated_at DESC
+            """,
+            params,
+        ).fetchall()
+        ch_map = _channel_lookup_map(conn)
+    return [_serialize_campaign(r, ch_map) for r in rows]
+
+
+def get_motion_campaign(campaign_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM motion_campaigns WHERE id = ?", (campaign_id,)
+        ).fetchone()
+        if not row:
+            return None
+        ch_map = _channel_lookup_map(conn)
+    return _serialize_campaign(row, ch_map)
+
+
+def create_motion_campaign(
+    *,
+    title: str,
+    source_channel: str = "Discord Motion Clip",
+    status: str = "active",
+    payout_rate: str = "",
+    min_views: str = "",
+    max_payout: str = "",
+    budget_info: str = "",
+    platforms: list[str] | None = None,
+    requirements: str = "",
+    deadline: str = "",
+    source_url: str = "",
+    campaign_url: str = "",
+    raw_brief: str = "",
+    linked_channel_id: str = "",
+    external_message_id: str = "",
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    cid = f"cmp_{uuid.uuid4().hex[:10]}"
+    clean_status = status if status in ("active", "watching", "joined", "closed") else "active"
+    clean_platforms = [
+        p.lower() for p in (platforms or ["tiktok", "instagram"])
+        if p.lower() in ("tiktok", "instagram", "youtube")
+    ] or ["tiktok", "instagram"]
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO motion_campaigns (
+                id, title, source_channel, status, payout_rate, min_views,
+                max_payout, budget_info, platforms_json, requirements, deadline,
+                source_url, campaign_url, raw_brief, linked_channel_id,
+                external_message_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cid,
+                title.strip() or "Campaign Motion Clip",
+                source_channel.strip() or "Discord Motion Clip",
+                clean_status,
+                payout_rate.strip(),
+                min_views.strip(),
+                max_payout.strip(),
+                budget_info.strip(),
+                json.dumps(clean_platforms),
+                requirements.strip(),
+                deadline.strip(),
+                source_url.strip(),
+                campaign_url.strip(),
+                raw_brief.strip(),
+                linked_channel_id.strip(),
+                external_message_id.strip(),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM motion_campaigns WHERE id = ?", (cid,)
+        ).fetchone()
+        ch_map = _channel_lookup_map(conn)
+    return _serialize_campaign(row, ch_map)
+
+
+def upsert_motion_campaign_external(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Simpan campaign dari sinkronisasi Discord/webhook tanpa duplikasi berdasarkan external_message_id."""
+    ext_id = str(data.get("external_message_id") or "").strip()
+    if ext_id:
+        with get_conn() as conn:
+            existing = conn.execute(
+                "SELECT * FROM motion_campaigns WHERE external_message_id = ?",
+                (ext_id,),
+            ).fetchone()
+            if existing:
+                ch_map = _channel_lookup_map(conn)
+                return _serialize_campaign(existing, ch_map), False
+
+    created = create_motion_campaign(
+        title=str(data.get("title") or "Campaign Motion Clip"),
+        source_channel=str(data.get("source_channel") or "Discord Motion Clip"),
+        status=str(data.get("status") or "active"),
+        payout_rate=str(data.get("payout_rate") or ""),
+        min_views=str(data.get("min_views") or ""),
+        max_payout=str(data.get("max_payout") or ""),
+        budget_info=str(data.get("budget_info") or ""),
+        platforms=list(data.get("platforms") or ["tiktok", "instagram"]),
+        requirements=str(data.get("requirements") or ""),
+        deadline=str(data.get("deadline") or ""),
+        source_url=str(data.get("source_url") or ""),
+        campaign_url=str(data.get("campaign_url") or ""),
+        raw_brief=str(data.get("raw_brief") or ""),
+        linked_channel_id=str(data.get("linked_channel_id") or ""),
+        external_message_id=ext_id,
+    )
+    return created, True
+
+
+def update_motion_campaign(campaign_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {
+        "title",
+        "source_channel",
+        "status",
+        "payout_rate",
+        "min_views",
+        "max_payout",
+        "budget_info",
+        "platforms",
+        "requirements",
+        "deadline",
+        "source_url",
+        "campaign_url",
+        "raw_brief",
+        "linked_channel_id",
+    }
+    clean: dict[str, Any] = {}
+    for k, v in updates.items():
+        if k not in allowed or v is None:
+            continue
+        if k == "platforms" and isinstance(v, list):
+            clean["platforms_json"] = json.dumps(
+                [p.lower() for p in v if str(p).lower() in ("tiktok", "instagram", "youtube")]
+                or ["tiktok", "instagram"]
+            )
+        elif k == "status":
+            if str(v) in ("active", "watching", "joined", "closed"):
+                clean["status"] = str(v)
+        else:
+            clean[k] = str(v).strip()
+
+    if not clean:
+        return get_motion_campaign(campaign_id)
+
+    clean["updated_at"] = utc_now_iso()
+    sets = ", ".join(f"{k} = ?" for k in clean)
+    vals = list(clean.values()) + [campaign_id]
+    with get_conn() as conn:
+        cur = conn.execute(f"UPDATE motion_campaigns SET {sets} WHERE id = ?", vals)
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM motion_campaigns WHERE id = ?", (campaign_id,)
+        ).fetchone()
+        ch_map = _channel_lookup_map(conn)
+    return _serialize_campaign(row, ch_map) if row else None
+
+
+def delete_motion_campaign(campaign_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM motion_campaigns WHERE id = ?", (campaign_id,))
+        return cur.rowcount > 0
+
 
 
 

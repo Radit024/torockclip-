@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .antislop_copy import adapt_caption_handles_for_platform
 from .multipart import encode_multipart
 
 WOOPSOCIAL_BASE = "https://api.woopsocial.com/v1"
@@ -259,6 +260,7 @@ class WoopSocialService:
         caption: str,
         tiktok_caption: str = "",
         instagram_caption: str = "",
+        youtube_caption: str = "",
         scheduled_for: str = "",
         options: dict[str, Any] | None = None,
     ) -> PublishFanOut:
@@ -313,7 +315,20 @@ class WoopSocialService:
         if not media_id:
             raise ProviderError("WoopSocial menerima video tetapi tidak mengembalikan ID media.", status_code=502)
 
-        children: list[dict[str, Any]] = []
+        def _caption_for_platform(pname: str) -> str:
+            if pname == "tiktok":
+                raw = (tiktok_caption or caption or title).strip()
+                return adapt_caption_handles_for_platform(raw, "tiktok")
+            if pname == "instagram":
+                raw = (instagram_caption or caption or title).strip()
+                return adapt_caption_handles_for_platform(raw, "instagram")
+            if pname == "youtube":
+                raw = (youtube_caption or caption or title).strip()
+                return adapt_caption_handles_for_platform(raw, "youtube")
+            return (caption or tiktok_caption or instagram_caption or youtube_caption or title).strip()
+
+        grouped_children: list[tuple[str, list[dict[str, Any]]]] = []
+        group_index: dict[str, int] = {}
         for acc in matched_accounts:
             pname = WOOP_FROM_PLATFORM[str(acc["platform"]).upper()]
             child: dict[str, Any] = {
@@ -334,33 +349,38 @@ class WoopSocialService:
             elif pname == "youtube":
                 child["title"] = (title or caption or video_path.stem)[:100]
                 child["privacy"] = opts.get("youtube_privacy") or "public"
-            children.append(child)
+            text_for_child = _caption_for_platform(pname)
+            if text_for_child not in group_index:
+                group_index[text_for_child] = len(grouped_children)
+                grouped_children.append((text_for_child, []))
+            grouped_children[group_index[text_for_child]][1].append(child)
 
-        effective_text = (
-            tiktok_caption
-            if wanted == {"tiktok"} and tiktok_caption
-            else instagram_caption
-            if wanted == {"instagram"} and instagram_caption
-            else caption or tiktok_caption or instagram_caption or title
+        schedule_obj = (
+            {"type": "SCHEDULE_FOR_LATER", "scheduledFor": scheduled_for}
+            if scheduled_for
+            else {"type": "PUBLISH_NOW"}
         )
 
-        body: dict[str, Any] = {
-            "content": [
-                {
-                    "text": effective_text,
-                    "media": [{"type": "MEDIA_LIBRARY", "mediaId": media_id}],
-                }
-            ],
-            "schedule": (
-                {"type": "SCHEDULE_FOR_LATER", "scheduledFor": scheduled_for}
-                if scheduled_for
-                else {"type": "PUBLISH_NOW"}
-            ),
-            "socialAccounts": children,
-        }
-        created = self._call("POST", "/posts", json_body=body, timeout=UPLOAD_TIMEOUT)
-        fanout = self._parse_post(created if isinstance(created, dict) else {})
-        fanout.media_id = media_id
+        fanout = PublishFanOut(media_id=media_id)
+        request_ids: list[str] = []
+        for group_text, group_accounts in grouped_children:
+            body: dict[str, Any] = {
+                "content": [
+                    {
+                        "text": group_text,
+                        "media": [{"type": "MEDIA_LIBRARY", "mediaId": media_id}],
+                    }
+                ],
+                "schedule": schedule_obj,
+                "socialAccounts": group_accounts,
+            }
+            created = self._call("POST", "/posts", json_body=body, timeout=UPLOAD_TIMEOUT)
+            part = self._parse_post(created if isinstance(created, dict) else {})
+            if part.request_id:
+                request_ids.append(part.request_id)
+            fanout.outcomes.extend(part.outcomes)
+
+        fanout.request_id = ",".join(request_ids)
         present = {o.platform for o in fanout.outcomes}
         for acc in matched_accounts:
             p = WOOP_FROM_PLATFORM[str(acc["platform"]).upper()]
@@ -379,11 +399,41 @@ class WoopSocialService:
         return fanout
 
     def check_status(self, post_id: str) -> PublishFanOut:
-        got = self._call("GET", f"/posts/{_safe_id(post_id)}")
-        fanout = self._parse_post(got if isinstance(got, dict) else {})
-        if not fanout.request_id:
-            fanout.request_id = post_id
-        return fanout
+        ids = [part.strip() for part in (post_id or "").split(",") if part.strip()]
+        if not ids:
+            raise ProviderError("ID kiriman tidak valid untuk permintaan API.", status_code=400)
+        combined = PublishFanOut(request_id=",".join(ids))
+        for pid in ids:
+            got = self._call("GET", f"/posts/{_safe_id(pid)}")
+            part = self._parse_post(got if isinstance(got, dict) else {})
+            combined.outcomes.extend(part.outcomes)
+        combined.outcomes.sort(key=lambda o: o.platform)
+        return combined
+
+    def cancel(self, post_id: str) -> dict[str, Any]:
+        ids = [part.strip() for part in (post_id or "").split(",") if part.strip()]
+        if not ids:
+            raise ProviderError("ID kiriman tidak ditemukan untuk dibatalkan.", status_code=400)
+        cancelled: list[str] = []
+        not_found = 0
+        for pid in ids:
+            try:
+                self._call("DELETE", f"/posts/{_safe_id(pid)}")
+                cancelled.append(pid)
+            except ProviderError as err:
+                if err.status_code == 404:
+                    not_found += 1
+                    continue
+                if err.status_code in (400, 409, 422):
+                    raise ProviderError(
+                        "Kiriman sudah mulai diproses atau tayang di WoopSocial sehingga tidak bisa dibatalkan.",
+                        status_code=err.status_code,
+                        detail=err.detail,
+                    ) from err
+                raise
+        if not cancelled and not_found == len(ids):
+            return {"cancelled_ids": [], "already_missing": True}
+        return {"cancelled_ids": cancelled, "already_missing": False}
 
     @staticmethod
     def _parse_post(payload: dict[str, Any]) -> PublishFanOut:
@@ -557,6 +607,7 @@ class UploadPostService:
         caption: str,
         tiktok_caption: str = "",
         instagram_caption: str = "",
+        youtube_caption: str = "",
         scheduled_for: str = "",
         options: dict[str, Any] | None = None,
         idempotency_key: str = "",
@@ -574,7 +625,7 @@ class UploadPostService:
             form.append(("scheduled_date", scheduled_for))
 
         if "tiktok" in platforms:
-            form.append(("tiktok_title", tiktok_caption or caption or title))
+            form.append(("tiktok_title", adapt_caption_handles_for_platform(tiktok_caption or caption or title, "tiktok")))
             form.append(("privacy_level", str(opts.get("tiktok_privacy") or "PUBLIC_TO_EVERYONE")))
             if not opts.get("tiktok_allow_comment", True):
                 form.append(("disable_comment", "true"))
@@ -586,7 +637,7 @@ class UploadPostService:
                 form.append(("tiktok_first_comment", str(opts["first_comment"])))
 
         if "instagram" in platforms:
-            form.append(("instagram_title", instagram_caption or caption or title))
+            form.append(("instagram_title", adapt_caption_handles_for_platform(instagram_caption or caption or title, "instagram")))
             form.append(("media_type", "REELS"))
             form.append(
                 (
@@ -599,7 +650,7 @@ class UploadPostService:
 
         if "youtube" in platforms:
             form.append(("youtube_title", (title or caption or video_path.stem)[:100]))
-            form.append(("youtube_description", caption or tiktok_caption or ""))
+            form.append(("youtube_description", adapt_caption_handles_for_platform(youtube_caption or caption or tiktok_caption or "", "youtube")))
             form.append(("privacyStatus", str(opts.get("youtube_privacy") or "public")))
 
         files: list[tuple[str, Path]] = [("video", video_path)]
@@ -637,9 +688,29 @@ class UploadPostService:
             fanout.request_id = request_id
         return fanout
 
+    def cancel(self, request_id: str) -> dict[str, Any]:
+        clean = (request_id or "").strip()
+        if not clean:
+            raise ProviderError("ID jadwal Upload-Post tidak ditemukan untuk dibatalkan.", status_code=400)
+        try:
+            self._call("DELETE", f"/api/uploadposts/schedule/{_safe_id(clean)}")
+        except ProviderError as err:
+            if err.status_code == 404:
+                return {"cancelled_ids": [], "already_missing": True}
+            if err.status_code in (400, 409, 422):
+                raise ProviderError(
+                    "Jadwal kiriman sudah diproses atau tayang di Upload-Post sehingga tidak bisa dibatalkan.",
+                    status_code=err.status_code,
+                    detail=err.detail,
+                ) from err
+            raise
+        return {"cancelled_ids": [clean], "already_missing": False}
+
     @staticmethod
     def _parse_results(payload: dict[str, Any]) -> PublishFanOut:
-        res = PublishFanOut(request_id=str(payload.get("request_id") or ""))
+        res = PublishFanOut(
+            request_id=str(payload.get("request_id") or payload.get("job_id") or "")
+        )
         raw = payload.get("results")
         items: list[tuple[str, Any]] = []
         if isinstance(raw, dict):

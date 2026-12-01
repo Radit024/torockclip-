@@ -37,6 +37,13 @@ export function App() {
   const [projectsDir, setProjectsDir] = useState("");
   const [passwordProtected, setPasswordProtected] = useState(false);
   const [workerTokenConfigured, setWorkerTokenConfigured] = useState(false);
+  const [discordBotTokenConfigured, setDiscordBotTokenConfigured] = useState(false);
+  const [discordBotTokenMasked, setDiscordBotTokenMasked] = useState("");
+  const [discordSyncReady, setDiscordSyncReady] = useState(false);
+  const [supabaseConnected, setSupabaseConnected] = useState(false);
+  const [remoteVpsTokenConfigured, setRemoteVpsTokenConfigured] = useState(false);
+  const [remoteVpsTokenMasked, setRemoteVpsTokenMasked] = useState("");
+  const [vpsPushReady, setVpsPushReady] = useState(false);
   const [localAvailable, setLocalAvailable] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -60,6 +67,13 @@ export function App() {
     setProjectsDir(setRes.projects_dir);
     setPasswordProtected(setRes.password_protected);
     setWorkerTokenConfigured(setRes.worker_token_configured);
+    setDiscordBotTokenConfigured(Boolean(setRes.discord_bot_token_configured));
+    setDiscordBotTokenMasked(setRes.discord_bot_token_masked || "");
+    setDiscordSyncReady(Boolean(setRes.discord_sync_ready));
+    setSupabaseConnected(Boolean(setRes.supabase_connected));
+    setRemoteVpsTokenConfigured(Boolean(setRes.remote_vps_token_configured));
+    setRemoteVpsTokenMasked(setRes.remote_vps_token_masked || "");
+    setVpsPushReady(Boolean(setRes.vps_push_ready));
     setLocalAvailable(setRes.local_projects_available);
   }, []);
 
@@ -112,7 +126,7 @@ export function App() {
 
   const navItems: Array<{ key: PageKey; label: string; shortLabel: string }> = [
     { key: "upload", label: "Upload Klip", shortLabel: "Upload" },
-    { key: "monitor", label: "Monitor Live", shortLabel: "Live" },
+    { key: "monitor", label: "Screener", shortLabel: "Screener" },
     { key: "history", label: "Riwayat & Jadwal", shortLabel: "Riwayat" },
     { key: "accounts", label: "Akun Terhubung", shortLabel: "Akun" },
     { key: "settings", label: "Pengaturan", shortLabel: "Setelan" },
@@ -192,7 +206,9 @@ export function App() {
             accounts={accounts}
             settings={settings}
             maxUploadMb={auth.max_upload_mb}
+            vpsPushReady={vpsPushReady}
             onGoToAccounts={() => setPage("accounts")}
+            onGoToSettings={() => setPage("settings")}
             onPublished={() => setPage("history")}
             onNotify={notify}
           />
@@ -201,6 +217,8 @@ export function App() {
         {page === "monitor" ? (
           <LiveMonitorPage
             settings={settings}
+            discordSyncReady={discordSyncReady}
+            onGoToSettings={() => setPage("settings")}
             onSettingsSaved={setSettings}
             onNotify={notify}
           />
@@ -229,9 +247,26 @@ export function App() {
             settings={settings}
             passwordProtected={passwordProtected}
             workerTokenConfigured={workerTokenConfigured}
+            discordBotTokenConfigured={discordBotTokenConfigured}
+            discordBotTokenMasked={discordBotTokenMasked}
+            discordSyncReady={discordSyncReady}
+            supabaseConnected={supabaseConnected}
+            remoteVpsTokenConfigured={remoteVpsTokenConfigured}
+            remoteVpsTokenMasked={remoteVpsTokenMasked}
+            vpsPushReady={vpsPushReady}
             projectsDir={projectsDir}
             localAvailable={localAvailable}
-            onSettingsSaved={setSettings}
+            onSettingsSaved={(next, meta) => {
+              setSettings(next);
+              if (meta) {
+                setDiscordBotTokenConfigured(meta.discordBotTokenConfigured);
+                setDiscordBotTokenMasked(meta.discordBotTokenMasked);
+                setDiscordSyncReady(meta.discordSyncReady);
+                setRemoteVpsTokenConfigured(meta.remoteVpsTokenConfigured);
+                setRemoteVpsTokenMasked(meta.remoteVpsTokenMasked);
+                setVpsPushReady(meta.vpsPushReady);
+              }
+            }}
             onNotify={notify}
           />
         ) : null}

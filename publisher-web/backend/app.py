@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -18,15 +19,23 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import db
+from .campaign_screener import (
+    CampaignSyncError,
+    fetch_discord_channel_campaigns,
+    parse_campaign_brief,
+)
 from .config import (
     COOKIE_SECURE,
     CORS_ORIGINS,
     DASHBOARD_PASSWORD,
+    DISCORD_BOT_TOKEN,
+    DISCORD_CAMPAIGN_CHANNEL_ID,
     FRONTEND_DIST,
     MAX_UPLOAD_MB,
     PROJECTS_DIR,
     SESSION_COOKIE_NAME,
     UPLOAD_DIR,
+    VPS_SERVER_URL,
     WORKER_TOKEN,
     ensure_dirs,
     make_session_token,
@@ -35,6 +44,7 @@ from .config import (
     verify_worker_token,
 )
 from .library import (
+    _find_matching_cover,
     list_local_clips,
     list_uploaded_clips,
     resolve_local_media,
@@ -47,6 +57,7 @@ from .live_monitor import (
     send_live_webhook,
 )
 from .media_prep import prepare_video_with_cover
+from .multipart import encode_multipart
 from .providers import ProviderError, UploadPostService, WoopSocialService
 
 app = FastAPI(title="Autoclip Desk API", version="1.0.0")
@@ -107,6 +118,13 @@ async def _background_live_monitor_loop() -> None:
         channels = db.list_monitored_channels()
         for ch in channels:
             await asyncio.to_thread(_scan_one_channel_sync, ch, webhook_url)
+
+        bot_token, chan_id = _effective_discord_sync_config(settings)
+        if bot_token and chan_id:
+            try:
+                await asyncio.to_thread(_sync_discord_campaigns_sync, bot_token, chan_id)
+            except Exception:
+                pass
 
 
 @app.on_event("startup")
@@ -502,6 +520,7 @@ class PublishPayload(BaseModel):
     caption: str = ""
     tiktok_caption: str = ""
     instagram_caption: str = ""
+    youtube_caption: str = ""
     scheduled_for: str = ""
     tiktok_privacy: str = "PUBLIC_TO_EVERYONE"
     tiktok_allow_comment: bool = True
@@ -548,6 +567,7 @@ def publish_clip(payload: PublishPayload) -> dict[str, Any]:
         "instagram_share_to_feed": payload.instagram_share_to_feed,
         "first_comment": payload.first_comment.strip(),
         "embed_cover_intro": payload.embed_cover_intro,
+        "youtube_caption": payload.youtube_caption.strip(),
     }
 
     temp_cover_video: Path | None = None
@@ -587,6 +607,7 @@ def publish_clip(payload: PublishPayload) -> dict[str, Any]:
                         caption=payload.caption,
                         tiktok_caption=payload.tiktok_caption,
                         instagram_caption=payload.instagram_caption,
+                        youtube_caption=payload.youtube_caption,
                         scheduled_for=payload.scheduled_for.strip(),
                         options=options,
                     )
@@ -600,6 +621,7 @@ def publish_clip(payload: PublishPayload) -> dict[str, Any]:
                         caption=payload.caption,
                         tiktok_caption=payload.tiktok_caption,
                         instagram_caption=payload.instagram_caption,
+                        youtube_caption=payload.youtube_caption,
                         scheduled_for=payload.scheduled_for.strip(),
                         options=options,
                         idempotency_key=f"autoclip-{uuid.uuid4().hex}",
@@ -657,12 +679,54 @@ def publish_clip(payload: PublishPayload) -> dict[str, Any]:
     if not created_jobs and errors:
         raise HTTPException(status_code=400, detail=errors[0]["error"])
 
-    return {"jobs": created_jobs, "errors": errors}
+    return {"jobs": [_enrich_job_media(j) for j in created_jobs], "errors": errors}
+
+
+def _enrich_job_media(job: dict[str, Any]) -> dict[str, Any]:
+    """Tambahkan cover_url & video_url untuk thumbnail konten di halaman Riwayat & Jadwal."""
+    source_type = str(job.get("source_type") or "")
+    rel_video = str(job.get("video_path") or "")
+    rel_cover = str(job.get("cover_path") or "")
+    cover_url = ""
+    video_url = ""
+
+    if source_type == "local":
+        video_file = resolve_local_media(rel_video) if rel_video else None
+        cover_file = resolve_local_media(rel_cover) if rel_cover else None
+        if not cover_file and video_file:
+            cover_file = _find_matching_cover(video_file)
+        if cover_file:
+            try:
+                cover_rel = cover_file.relative_to(PROJECTS_DIR).as_posix()
+                cover_url = f"/api/media/local?path={urllib.parse.quote(cover_rel)}"
+            except ValueError:
+                cover_url = ""
+        if video_file:
+            try:
+                vid_rel = video_file.relative_to(PROJECTS_DIR).as_posix()
+                video_url = f"/api/media/local?path={urllib.parse.quote(vid_rel)}"
+            except ValueError:
+                video_url = ""
+    elif source_type == "upload":
+        video_file = resolve_uploaded_media(rel_video) if rel_video else None
+        cover_file = resolve_uploaded_media(rel_cover) if rel_cover else None
+        if not cover_file and video_file:
+            cover_file = _find_matching_cover(video_file)
+        if cover_file:
+            cover_url = f"/api/media/upload/{urllib.parse.quote(cover_file.name)}"
+        if video_file:
+            video_url = f"/api/media/upload/{urllib.parse.quote(video_file.name)}"
+
+    return {
+        **job,
+        "cover_url": cover_url,
+        "video_url": video_url,
+    }
 
 
 @app.get("/api/jobs", dependencies=[Depends(require_auth)])
 def get_jobs(account_id: str = "", state: str = "") -> dict[str, Any]:
-    return {"jobs": db.list_jobs(account_id=account_id, state=state)}
+    return {"jobs": [_enrich_job_media(j) for j in db.list_jobs(account_id=account_id, state=state)]}
 
 
 @app.post("/api/jobs/{job_id}/refresh", dependencies=[Depends(require_auth)])
@@ -671,7 +735,7 @@ def refresh_job(job_id: str) -> dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail="Riwayat kiriman tidak ditemukan.")
     if not job["request_id"]:
-        return {"job": job}
+        return {"job": _enrich_job_media(job)}
     acc = db.get_account(job["account_id"], include_secret=True)
     if not acc:
         raise HTTPException(status_code=404, detail="Akun pemilik kiriman sudah dihapus.")
@@ -687,7 +751,45 @@ def refresh_job(job_id: str) -> dict[str, Any]:
         outcomes=[o.to_dict() for o in fanout.outcomes],
         request_id=fanout.request_id,
     )
-    return {"job": updated}
+    return {"job": _enrich_job_media(updated) if updated else None}
+
+
+@app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_auth)])
+def cancel_job(job_id: str) -> dict[str, Any]:
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Riwayat kiriman tidak ditemukan.")
+    if job["overall_state"] == "published":
+        raise HTTPException(
+            status_code=400,
+            detail="Kiriman ini sudah tayang di platform sehingga tidak dapat dibatalkan.",
+        )
+    if job["overall_state"] == "cancelled":
+        return {"job": _enrich_job_media(job), "cancelled": True}
+
+    already_missing = False
+    if job["request_id"]:
+        acc = db.get_account(job["account_id"], include_secret=True)
+        if not acc:
+            raise HTTPException(
+                status_code=404,
+                detail="Akun aggregator untuk kiriman ini tidak ditemukan.",
+            )
+        try:
+            if job["provider"] == "woopsocial":
+                res = WoopSocialService(acc["api_key"]).cancel(job["request_id"])
+            else:
+                res = UploadPostService(acc["api_key"]).cancel(job["request_id"])
+            already_missing = bool(res.get("already_missing"))
+        except ProviderError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.message) from err
+
+    updated = db.mark_job_cancelled(job_id)
+    return {
+        "job": _enrich_job_media(updated) if updated else None,
+        "cancelled": True,
+        "already_missing": already_missing,
+    }
 
 
 @app.post("/api/jobs/{job_id}/retry", dependencies=[Depends(require_auth)])
@@ -721,6 +823,7 @@ def retry_job(job_id: str) -> dict[str, Any]:
                 temp_cover_video = prepare_video_with_cover(video_path, cover_path)
                 effective_video_path = temp_cover_video
 
+            yt_cap = str((job.get("options") or {}).get("youtube_caption") or "")
             if job["provider"] == "woopsocial":
                 fanout = WoopSocialService(acc["api_key"]).publish(
                     video_path=effective_video_path,
@@ -730,6 +833,7 @@ def retry_job(job_id: str) -> dict[str, Any]:
                     caption=job["caption"],
                     tiktok_caption=job["tiktok_caption"],
                     instagram_caption=job["instagram_caption"],
+                    youtube_caption=yt_cap,
                     scheduled_for=job["scheduled_for"],
                     options=job["options"],
                 )
@@ -743,6 +847,7 @@ def retry_job(job_id: str) -> dict[str, Any]:
                     caption=job["caption"],
                     tiktok_caption=job["tiktok_caption"],
                     instagram_caption=job["instagram_caption"],
+                    youtube_caption=yt_cap,
                     scheduled_for=job["scheduled_for"],
                     options=job["options"],
                     idempotency_key=f"autoclip-retry-{uuid.uuid4().hex}",
@@ -763,7 +868,7 @@ def retry_job(job_id: str) -> dict[str, Any]:
         media_id=fanout.media_id,
         error_message="",
     )
-    return {"job": updated}
+    return {"job": _enrich_job_media(updated) if updated else None}
 
 
 @app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
@@ -838,6 +943,258 @@ def remove_monitored_channel(row_id: str) -> dict[str, bool]:
     if not db.delete_monitored_channel(row_id):
         raise HTTPException(status_code=404, detail="Channel pantauan tidak ditemukan.")
     return {"deleted": True}
+
+
+# ---- Motion Clip Campaign Screener -----------------------------------------
+
+
+def _effective_discord_sync_config(settings: dict[str, str] | None = None) -> tuple[str, str]:
+    st = settings if settings is not None else db.get_settings()
+    bot_token = (st.get("discord_bot_token") or "").strip() or DISCORD_BOT_TOKEN
+    chan_id = (st.get("discord_campaign_channel_id") or "").strip() or DISCORD_CAMPAIGN_CHANNEL_ID
+    return bot_token, chan_id
+
+
+def _effective_vps_sync_config(settings: dict[str, str] | None = None) -> tuple[str, str]:
+    st = settings if settings is not None else db.get_settings()
+    vps_url = ((st.get("remote_vps_url") or "").strip() or VPS_SERVER_URL).rstrip("/")
+    vps_token = (st.get("remote_vps_token") or "").strip() or WORKER_TOKEN
+    return vps_url, vps_token
+
+
+def _sanitize_settings_for_client(settings: dict[str, str]) -> dict[str, str]:
+    clean = dict(settings)
+    clean.pop("discord_bot_token", None)
+    clean.pop("remote_vps_token", None)
+    if not clean.get("discord_campaign_channel_id") and DISCORD_CAMPAIGN_CHANNEL_ID:
+        clean["discord_campaign_channel_id"] = DISCORD_CAMPAIGN_CHANNEL_ID
+    if not clean.get("remote_vps_url") and VPS_SERVER_URL:
+        clean["remote_vps_url"] = VPS_SERVER_URL
+    return clean
+
+
+def _try_link_youtube_channel_sync(source_url: str) -> dict[str, Any] | None:
+    url = (source_url or "").strip()
+    if not url:
+        return None
+    if not re.search(r"(?:youtube\.com|youtu\.be|^@|^UC[A-Za-z0-9_-]{22}$)", url, re.IGNORECASE):
+        return None
+    resolved = resolve_youtube_channel(url)
+    status_info = check_channel_status(resolved["channel_id"])
+    return db.upsert_monitored_channel(
+        channel_id=resolved["channel_id"],
+        name=resolved["name"],
+        handle=resolved["handle"],
+        channel_url=resolved["channel_url"],
+        status_info=status_info,
+    )
+
+
+def _sync_discord_campaigns_sync(bot_token: str, chan_id: str) -> tuple[int, int]:
+    fetched = fetch_discord_channel_campaigns(
+        bot_token=bot_token,
+        channel_id=chan_id,
+        limit=25,
+    )
+    added = 0
+    for item in fetched:
+        _, is_new = db.upsert_motion_campaign_external(item)
+        if is_new:
+            added += 1
+    return added, len(fetched)
+
+
+class CampaignParsePayload(BaseModel):
+    raw_brief: str = Field(..., min_length=3, max_length=6000)
+
+
+class CampaignCreatePayload(BaseModel):
+    title: str = ""
+    source_channel: str = "Discord Motion Clip"
+    status: str = Field("active", pattern="^(active|watching|joined|closed)$")
+    payout_rate: str = ""
+    min_views: str = ""
+    max_payout: str = ""
+    budget_info: str = ""
+    platforms: list[str] = Field(default_factory=lambda: ["tiktok", "instagram"])
+    requirements: str = ""
+    deadline: str = ""
+    source_url: str = ""
+    campaign_url: str = ""
+    raw_brief: str = ""
+    auto_monitor_youtube: bool = False
+
+
+class CampaignUpdatePayload(BaseModel):
+    title: str | None = None
+    source_channel: str | None = None
+    status: str | None = Field(None, pattern="^(active|watching|joined|closed)$")
+    payout_rate: str | None = None
+    min_views: str | None = None
+    max_payout: str | None = None
+    budget_info: str | None = None
+    platforms: list[str] | None = None
+    requirements: str | None = None
+    deadline: str | None = None
+    source_url: str | None = None
+    campaign_url: str | None = None
+    raw_brief: str | None = None
+    linked_channel_id: str | None = None
+
+
+class CampaignLinkYouTubePayload(BaseModel):
+    youtube_url: str = ""
+
+
+class CampaignIngestPayload(BaseModel):
+    raw_brief: str = Field(..., min_length=5, max_length=6000)
+    title: str = ""
+    source_channel: str = "Discord Motion Clip"
+    external_message_id: str = ""
+    campaign_url: str = ""
+    auto_monitor_youtube: bool = False
+
+
+@app.get("/api/campaigns", dependencies=[Depends(require_auth)])
+def get_campaigns(status: str = "") -> dict[str, Any]:
+    bot_token, chan_id = _effective_discord_sync_config()
+    return {
+        "campaigns": db.list_motion_campaigns(status=status),
+        "discord_sync_configured": bool(bot_token and chan_id),
+        "discord_channel_id": chan_id,
+    }
+
+
+@app.post("/api/campaigns/parse", dependencies=[Depends(require_auth)])
+def parse_campaign_text(payload: CampaignParsePayload) -> dict[str, Any]:
+    return {"parsed": parse_campaign_brief(payload.raw_brief)}
+
+
+@app.post("/api/campaigns", dependencies=[Depends(require_auth)])
+async def create_campaign(payload: CampaignCreatePayload) -> dict[str, Any]:
+    parsed = parse_campaign_brief(payload.raw_brief) if payload.raw_brief.strip() else {}
+    title = payload.title.strip() or str(parsed.get("title") or "").strip()
+    if not title:
+        raise HTTPException(
+            status_code=400,
+            detail="Masukkan nama campaign atau tempel teks pengumuman Discord terlebih dahulu.",
+        )
+
+    source_url = payload.source_url.strip() or str(parsed.get("source_url") or "")
+    linked_channel: dict[str, Any] | None = None
+    link_warning = ""
+    if payload.auto_monitor_youtube and source_url:
+        try:
+            linked_channel = await asyncio.to_thread(_try_link_youtube_channel_sync, source_url)
+        except MonitorError as err:
+            link_warning = str(err)
+
+    saved = db.create_motion_campaign(
+        title=title,
+        source_channel=payload.source_channel.strip() or "Discord Motion Clip",
+        status=payload.status,
+        payout_rate=payload.payout_rate.strip() or str(parsed.get("payout_rate") or ""),
+        min_views=payload.min_views.strip() or str(parsed.get("min_views") or ""),
+        max_payout=payload.max_payout.strip() or str(parsed.get("max_payout") or ""),
+        budget_info=payload.budget_info.strip() or str(parsed.get("budget_info") or ""),
+        platforms=payload.platforms or list(parsed.get("platforms") or ["tiktok", "instagram"]),
+        requirements=payload.requirements.strip() or str(parsed.get("requirements") or ""),
+        deadline=payload.deadline.strip() or str(parsed.get("deadline") or ""),
+        source_url=source_url,
+        campaign_url=payload.campaign_url.strip() or str(parsed.get("campaign_url") or ""),
+        raw_brief=payload.raw_brief.strip(),
+        linked_channel_id=linked_channel["id"] if linked_channel else "",
+    )
+    return {
+        "campaign": saved,
+        "linked_channel": linked_channel,
+        "link_warning": link_warning,
+    }
+
+
+@app.patch("/api/campaigns/{campaign_id}", dependencies=[Depends(require_auth)])
+def patch_campaign(campaign_id: str, payload: CampaignUpdatePayload) -> dict[str, Any]:
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    updated = db.update_motion_campaign(campaign_id, updates)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Campaign tidak ditemukan.")
+    return {"campaign": updated}
+
+
+@app.delete("/api/campaigns/{campaign_id}", dependencies=[Depends(require_auth)])
+def remove_campaign(campaign_id: str) -> dict[str, bool]:
+    if not db.delete_motion_campaign(campaign_id):
+        raise HTTPException(status_code=404, detail="Campaign tidak ditemukan.")
+    return {"deleted": True}
+
+
+@app.post("/api/campaigns/{campaign_id}/link-youtube", dependencies=[Depends(require_auth)])
+async def link_campaign_youtube(
+    campaign_id: str, payload: CampaignLinkYouTubePayload
+) -> dict[str, Any]:
+    camp = db.get_motion_campaign(campaign_id)
+    if not camp:
+        raise HTTPException(status_code=404, detail="Campaign tidak ditemukan.")
+    target_url = payload.youtube_url.strip() or camp["source_url"].strip()
+    if not target_url:
+        raise HTTPException(
+            status_code=400,
+            detail="Campaign ini belum memiliki tautan channel atau video YouTube.",
+        )
+    try:
+        channel = await asyncio.to_thread(_try_link_youtube_channel_sync, target_url)
+    except MonitorError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    if not channel:
+        raise HTTPException(
+            status_code=400,
+            detail="Tautan bukan channel atau video YouTube yang valid.",
+        )
+    updated = db.update_motion_campaign(
+        campaign_id,
+        {"linked_channel_id": channel["id"], "source_url": target_url},
+    )
+    return {"campaign": updated, "channel": channel}
+
+
+@app.post("/api/campaigns/sync-discord", dependencies=[Depends(require_auth)])
+async def sync_discord_campaigns() -> dict[str, Any]:
+    bot_token, chan_id = _effective_discord_sync_config()
+    try:
+        added, scanned = await asyncio.to_thread(
+            _sync_discord_campaigns_sync, bot_token, chan_id
+        )
+    except CampaignSyncError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    return {
+        "campaigns": db.list_motion_campaigns(),
+        "added_count": added,
+        "scanned_count": scanned,
+    }
+
+
+@app.post("/api/campaigns/ingest", dependencies=[Depends(require_worker_auth)])
+async def ingest_campaign_webhook(payload: CampaignIngestPayload) -> dict[str, Any]:
+    parsed = parse_campaign_brief(payload.raw_brief, fallback_title=payload.title)
+    if payload.title.strip():
+        parsed["title"] = payload.title.strip()
+    if payload.source_channel.strip():
+        parsed["source_channel"] = payload.source_channel.strip()
+    if payload.campaign_url.strip():
+        parsed["campaign_url"] = payload.campaign_url.strip()
+    if payload.external_message_id.strip():
+        parsed["external_message_id"] = payload.external_message_id.strip()
+
+    if payload.auto_monitor_youtube and parsed.get("source_url"):
+        try:
+            ch = await asyncio.to_thread(_try_link_youtube_channel_sync, parsed["source_url"])
+            if ch:
+                parsed["linked_channel_id"] = ch["id"]
+        except MonitorError:
+            pass
+
+    saved, is_new = db.upsert_motion_campaign_external(parsed)
+    return {"campaign": saved, "created": is_new}
 
 
 # ---- Clip Jobs Queue & Local GPU Worker API --------------------------------
@@ -993,6 +1350,9 @@ async def _store_uploaded_clip_with_meta(
     project_label: str,
     channel: str = "",
     source_job_id: str = "",
+    tiktok_caption: str = "",
+    instagram_caption: str = "",
+    youtube_caption: str = "",
 ) -> dict[str, Any]:
     ensure_dirs()
     filename = _safe_filename(video.filename or "clip.mp4", ".mp4")
@@ -1029,6 +1389,9 @@ async def _store_uploaded_clip_with_meta(
             {
                 "title": title.strip(),
                 "caption": caption.strip(),
+                "tiktok_caption": tiktok_caption.strip() or caption.strip(),
+                "instagram_caption": instagram_caption.strip() or caption.strip(),
+                "youtube_caption": youtube_caption.strip() or caption.strip(),
                 "channel": channel.strip() or project_label.strip() or "Worker Laptop",
                 "project_label": project_label.strip() or "Worker Laptop",
                 "source_job_id": source_job_id,
@@ -1050,6 +1413,9 @@ async def worker_upload_job_clip(
     cover: UploadFile | None = File(None),
     title: str = Form(""),
     caption: str = Form(""),
+    tiktok_caption: str = Form(""),
+    instagram_caption: str = Form(""),
+    youtube_caption: str = Form(""),
     channel: str = Form(""),
     project_label: str = Form("Worker Laptop"),
 ) -> dict[str, Any]:
@@ -1061,6 +1427,9 @@ async def worker_upload_job_clip(
         cover,
         title=title,
         caption=caption,
+        tiktok_caption=tiktok_caption,
+        instagram_caption=instagram_caption,
+        youtube_caption=youtube_caption,
         project_label=project_label,
         channel=channel,
         source_job_id=job_id,
@@ -1083,6 +1452,9 @@ async def worker_sync_clip(
     cover: UploadFile | None = File(None),
     title: str = Form(""),
     caption: str = Form(""),
+    tiktok_caption: str = Form(""),
+    instagram_caption: str = Form(""),
+    youtube_caption: str = Form(""),
     channel: str = Form(""),
     project_label: str = Form("Sync Laptop"),
 ) -> dict[str, Any]:
@@ -1091,10 +1463,130 @@ async def worker_sync_clip(
         cover,
         title=title,
         caption=caption,
+        tiktok_caption=tiktok_caption,
+        instagram_caption=instagram_caption,
+        youtube_caption=youtube_caption,
         project_label=project_label,
         channel=channel,
     )
     return {"clip": clip}
+
+
+class PushClipToVpsPayload(BaseModel):
+    source_type: str = Field(..., pattern="^(local|upload)$")
+    rel_path: str = Field(..., min_length=1)
+    cover_rel_path: str = ""
+    title: str = ""
+    caption: str = ""
+    tiktok_caption: str = ""
+    instagram_caption: str = ""
+    youtube_caption: str = ""
+    channel: str = ""
+    vps_url: str = ""
+
+
+def _push_clip_to_vps_sync(
+    *,
+    vps_url: str,
+    vps_token: str,
+    video_path: Path,
+    cover_path: Path | None,
+    title: str,
+    caption: str,
+    tiktok_caption: str = "",
+    instagram_caption: str = "",
+    youtube_caption: str = "",
+    channel: str,
+) -> dict[str, Any]:
+    fields: list[tuple[str, str]] = [
+        ("title", title.strip() or video_path.stem),
+        ("caption", caption.strip()),
+        ("tiktok_caption", tiktok_caption.strip()),
+        ("instagram_caption", instagram_caption.strip()),
+        ("youtube_caption", youtube_caption.strip()),
+        ("channel", channel.strip() or "Sync Laptop"),
+        ("project_label", channel.strip() or "Sync Laptop"),
+    ]
+    files: list[tuple[str, Path]] = [("video", video_path)]
+    if cover_path is not None and cover_path.is_file():
+        files.append(("cover", cover_path))
+
+    body, content_type = encode_multipart(fields, files)
+    endpoint = f"{vps_url.rstrip('/')}/api/worker/sync-clip"
+    headers = {
+        "Content-Type": content_type,
+        "Content-Length": str(len(body)),
+        "User-Agent": "AutoclipDesk-LaptopSync/1.0",
+    }
+    if vps_token:
+        headers["X-Worker-Token"] = vps_token
+
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as err:
+        raw_err = err.read().decode("utf-8", "replace")
+        detail = ""
+        try:
+            parsed = json.loads(raw_err)
+            if isinstance(parsed, dict) and parsed.get("detail"):
+                detail = str(parsed["detail"])
+        except Exception:
+            detail = raw_err[:200]
+        if err.code == 401:
+            raise HTTPException(
+                status_code=401,
+                detail="Worker Token VPS tidak cocok. Periksa Worker Token di menu Pengaturan.",
+            ) from err
+        if err.code == 413:
+            raise HTTPException(
+                status_code=413,
+                detail=detail or "Ukuran video melebihi batas unggahan di server VPS.",
+            ) from err
+        raise HTTPException(
+            status_code=502,
+            detail=detail or f"Server VPS menolak kiriman klip (HTTP {err.code}).",
+        ) from err
+    except urllib.error.URLError as err:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Tidak bisa menghubungi server VPS di {vps_url}. Pastikan server aktif dan URL benar ({err.reason}).",
+        ) from err
+
+
+@app.post("/api/clips/push-to-vps", dependencies=[Depends(require_auth)])
+async def push_clip_to_vps(payload: PushClipToVpsPayload) -> dict[str, Any]:
+    video_path, cover_path = _resolve_video_and_cover(
+        payload.source_type, payload.rel_path, payload.cover_rel_path
+    )
+    saved_url, vps_token = _effective_vps_sync_config()
+    target_url = (payload.vps_url.strip() or saved_url).rstrip("/")
+    if not target_url or not re.match(r"^https?://", target_url, re.IGNORECASE):
+        raise HTTPException(
+            status_code=400,
+            detail="URL Backend VPS belum diatur. Isi URL Backend VPS di menu Pengaturan terlebih dahulu.",
+        )
+
+    remote_resp = await asyncio.to_thread(
+        _push_clip_to_vps_sync,
+        vps_url=target_url,
+        vps_token=vps_token,
+        video_path=video_path,
+        cover_path=cover_path,
+        title=payload.title,
+        caption=payload.caption,
+        tiktok_caption=payload.tiktok_caption,
+        instagram_caption=payload.instagram_caption,
+        youtube_caption=payload.youtube_caption,
+        channel=payload.channel,
+    )
+    return {
+        "pushed": True,
+        "vps_url": target_url,
+        "remote_clip": remote_resp.get("clip") if isinstance(remote_resp, dict) else None,
+    }
 
 
 # ---- Settings --------------------------------------------------------------
@@ -1102,10 +1594,22 @@ async def worker_sync_clip(
 
 @app.get("/api/settings", dependencies=[Depends(require_auth)])
 def read_settings() -> dict[str, Any]:
+    raw_settings = db.get_settings()
+    bot_token, chan_id = _effective_discord_sync_config(raw_settings)
+    vps_url, vps_token = _effective_vps_sync_config(raw_settings)
     return {
-        "settings": db.get_settings(),
+        "settings": _sanitize_settings_for_client(raw_settings),
         "password_protected": bool(DASHBOARD_PASSWORD),
         "worker_token_configured": bool(WORKER_TOKEN),
+        "discord_bot_token_configured": bool(bot_token),
+        "discord_bot_token_masked": db.mask_key(bot_token) if bot_token else "",
+        "discord_sync_ready": bool(bot_token and chan_id),
+        "db_engine": db.db_engine_name(),
+        "supabase_connected": db.is_postgres(),
+        "remote_vps_url": vps_url,
+        "remote_vps_token_configured": bool(vps_token),
+        "remote_vps_token_masked": db.mask_key(vps_token) if vps_token else "",
+        "vps_push_ready": bool(vps_url),
         "workers": db.list_workers(),
         "projects_dir": str(PROJECTS_DIR),
         "local_projects_available": PROJECTS_DIR.is_dir(),
@@ -1114,7 +1618,37 @@ def read_settings() -> dict[str, Any]:
 
 @app.put("/api/settings", dependencies=[Depends(require_auth)])
 def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
-    return {"settings": db.update_settings(payload)}
+    clean_payload = dict(payload)
+    clear_bot = bool(clean_payload.pop("clear_discord_bot_token", False))
+    if clear_bot:
+        clean_payload["discord_bot_token"] = ""
+    elif "discord_bot_token" in clean_payload and not str(clean_payload["discord_bot_token"] or "").strip():
+        clean_payload.pop("discord_bot_token", None)
+
+    clear_vps_token = bool(clean_payload.pop("clear_remote_vps_token", False))
+    if clear_vps_token:
+        clean_payload["remote_vps_token"] = ""
+    elif "remote_vps_token" in clean_payload and not str(clean_payload["remote_vps_token"] or "").strip():
+        clean_payload.pop("remote_vps_token", None)
+
+    if "remote_vps_url" in clean_payload:
+        clean_payload["remote_vps_url"] = str(clean_payload["remote_vps_url"] or "").strip().rstrip("/")
+
+    updated = db.update_settings(clean_payload)
+    bot_token, chan_id = _effective_discord_sync_config(updated)
+    vps_url, vps_token = _effective_vps_sync_config(updated)
+    return {
+        "settings": _sanitize_settings_for_client(updated),
+        "discord_bot_token_configured": bool(bot_token),
+        "discord_bot_token_masked": db.mask_key(bot_token) if bot_token else "",
+        "discord_sync_ready": bool(bot_token and chan_id),
+        "db_engine": db.db_engine_name(),
+        "supabase_connected": db.is_postgres(),
+        "remote_vps_url": vps_url,
+        "remote_vps_token_configured": bool(vps_token),
+        "remote_vps_token_masked": db.mask_key(vps_token) if vps_token else "",
+        "vps_push_ready": bool(vps_url),
+    }
 
 
 # ---- SPA Frontend Serving --------------------------------------------------

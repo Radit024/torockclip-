@@ -1,8 +1,78 @@
 {
-  "version": 1,
-  "description": "Preset style clipping edit berdasarkan analisis 7 video TikTok @nyomanagas & @wielino",
-  "source_videos_dir": "D:\\Autoclip\\references\\tiktok-style",
+  "version": 2,
+  "default_preset": "aerebusaiii_simple",
+  "description": "Preset style clipping edit (@aerebusaiii Simple Fluid + @nyomanagas + @wielino)",
+  "source_videos_dir": "D:\\Autoclip\\references\\simple-clip-ref",
   "presets": {
+    "aerebusaiii_simple": {
+      "label": "Aerebusaiii — Simple Clean Fluid (Remotion + HyperFrames)",
+      "best_for": ["gaming_highlight", "livestream_banter", "reaction", "co_op_comedy", "vtuber_clip"],
+      "duration_sec": { "min": 30, "target": 55, "max": 90 },
+      "pacing": {
+        "target_cuts_per_min": 18,
+        "avg_shot_sec": 3.2,
+        "max_silence_sec": 0.45,
+        "cold_open_hook_sec": 3.0,
+        "hook_3s_required": true
+      },
+      "framing": {
+        "default_layout": "gaming_split_tall_pan",
+        "allowed_layouts": [
+          "gaming_split_face_top_36_64_pan",
+          "gaming_split_game_top_50_50",
+          "facecam_closeup",
+          "closeup_gameplay"
+        ]
+      },
+      "captions": {
+        "caption_style": "simple_clean",
+        "font": "Nunito 900",
+        "font_size_px": 62,
+        "stroke": "15px #FFFFFF",
+        "shadow_css": "filter: drop-shadow(0 6px 14px rgba(0,0,0,0.42))",
+        "position": "bottom",
+        "y_percent_seam": 35,
+        "y_percent_game_top": 50,
+        "y_percent_closeup": 68,
+        "y_percent_motion_gag": 74,
+        "uppercase": false,
+        "words_per_burst": [2, 4],
+        "hook_banner_enabled": false,
+        "show_progress_bar": false,
+        "speaker_styles": {
+          "host": { "fill": "#34A853", "stroke": "#FFFFFF", "glow": "rgba(0,0,0,0.42)" },
+          "friend": { "fill": "#E64980", "stroke": "#FFFFFF", "glow": "rgba(0,0,0,0.42)" },
+          "guest": { "fill": "#22B8CF", "stroke": "#FFFFFF", "glow": "rgba(0,0,0,0.42)" }
+        }
+      },
+      "effects_toolkit": [
+        "bottomPan (smooth cubic ease-in-out directed gameplay camera pan)",
+        "context_note (*...* compact italic cold-open & editor micro-tags)",
+        "speaker_avatar (circular cutout avatar above off-screen speaker subtitles)",
+        "motion_gag (cow-style 2-phase brick_wall splat, prop_snap vault, floating stamp, custom_asset)",
+        "speed_lines (anime radial speed-lines + tension micro-shake)",
+        "callout_pointer (bouncing red arrow pointing to gameplay targets)",
+        "chat_spotlight (variant: simple_light white rounded card with colored tab)",
+        "hyperframes_overlay (transparent GSAP WebM rendered via hf_to_remotion.py)"
+      ],
+      "audio": {
+        "target_lufs": -17.5,
+        "default_bgm": "assets/bgm/iwatodai_dorm_reload.mp3",
+        "default_bgm_volume": 0.01,
+        "default_bgm_db": -40,
+        "sfx_volume_range": [0.22, 0.32],
+        "preferred_sfx": ["pop", "whoosh", "punch_impact"]
+      },
+      "clips_json_style_fallback": {
+        "caption_style": "simple_clean",
+        "accent": "#34A853",
+        "uppercase": false,
+        "position": "bottom",
+        "progress_bar": false,
+        "words_per_line": 3,
+        "watermark_mode": "off"
+      }
+    },
     "nyoman_reaction": {
       "label": "Nyoman Agas — Reaction & Meme-Cut",
       "best_for": ["reaction", "commentary", "livestream_chat", "vtuber_clip", "podcast_banter"],
@@ -35,7 +105,7 @@
         },
         "uppercase": false,
         "italic": false,
-        "words_per_burst": [1, 3],
+        "words_per_burst": [1, 1],
         "hook_banner_enabled": false,
         "show_progress_bar": false,
         "speaker_styles": {
@@ -56,7 +126,7 @@
         "uppercase": false,
         "position": "middle",
         "progress_bar": false,
-        "words_per_line": 3
+        "words_per_line": 1
       }
     },
     "wielino_gaming": {
@@ -83,7 +153,7 @@
         "y_percent": 50,
         "uppercase": true,
         "italic": true,
-        "words_per_burst": [1, 3],
+        "words_per_burst": [1, 1],
         "hook_banner_enabled": false,
         "show_progress_bar": false,
         "speaker_styles": {
@@ -103,7 +173,7 @@
         "uppercase": true,
         "position": "middle",
         "progress_bar": false,
-        "words_per_line": 3
+        "words_per_line": 1
       }
     },
     "wielino_fastcut": {
@@ -130,7 +200,7 @@
         "y_percent": 42,
         "uppercase": true,
         "italic": true,
-        "words_per_burst": [1, 3],
+        "words_per_burst": [1, 1],
         "hook_banner_enabled": false,
         "show_progress_bar": false,
         "speaker_styles": {
@@ -147,7 +217,7 @@
         "uppercase": true,
         "position": "middle",
         "progress_bar": false,
-        "words_per_line": 3
+        "words_per_line": 1
       }
     }
   }

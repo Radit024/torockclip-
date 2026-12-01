@@ -1,15 +1,21 @@
 import React, { useMemo } from "react";
 import { createTikTokStyleCaptions, type Caption } from "@remotion/captions";
 import { loadFont } from "@remotion/google-fonts/Montserrat";
+import { loadFont as loadNunito } from "@remotion/google-fonts/Nunito";
 import { Easing, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import type { CameraSegment, CaptionItem, SpeakerStyle } from "../schema";
+import type { CameraSegment, CaptionItem, MemeEffect, SpeakerStyle } from "../schema";
 
 const { fontFamily } = loadFont("normal", {
-  weights: ["800", "900"],
+  weights: ["600", "800", "900"],
   subsets: ["latin"],
 });
 
 const { fontFamily: italicFontFamily } = loadFont("italic", {
+  weights: ["800", "900"],
+  subsets: ["latin"],
+});
+
+const { fontFamily: roundedFontFamily } = loadNunito("normal", {
   weights: ["800", "900"],
   subsets: ["latin"],
 });
@@ -19,9 +25,16 @@ type DynamicCaptionsProps = {
   readonly accentColor: string;
   readonly uppercase: boolean;
   readonly position: "bottom" | "middle" | "top";
-  readonly captionStyle?: "classic" | "nyoman" | "wielino";
+  readonly captionStyle?:
+    | "classic"
+    | "nyoman"
+    | "wielino"
+    | "punchline_setup"
+    | "simple_clean";
+  readonly wordsPerLine?: number;
   readonly speakerStyles?: Record<string, SpeakerStyle>;
   readonly cameraSegments?: CameraSegment[];
+  readonly effects?: MemeEffect[];
 };
 
 type StyledBurst = {
@@ -43,21 +56,35 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
   uppercase,
   position,
   captionStyle = "classic",
+  wordsPerLine = 1,
   speakerStyles = {},
   cameraSegments = [],
+  effects = [],
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
   const currentSec = frame / fps;
   const currentMs = currentSec * 1000;
+  const maxWords = Math.max(1, Math.round(wordsPerLine || 1));
+  const isSingleWord = maxWords === 1;
   const activeCam = cameraSegments.find(
     (seg) => currentSec >= seg.start && currentSec < seg.end,
   );
 
-  // Classic Remotion karaoke style
+  const suppressedByEffect = effects.some((ef) => {
+    if (ef.type === "blackout_drop") {
+      return currentSec >= ef.at && currentSec < ef.at + ef.duration;
+    }
+    if (ef.type === "word_slam" && ef.hideCaptions !== false) {
+      return currentSec >= ef.at && currentSec < ef.at + ef.duration;
+    }
+    return false;
+  });
+
+  // Classic Remotion karaoke style (multi-word pages when wordsPerLine > 1)
   const classicPages = useMemo(() => {
-    if (captionStyle !== "classic" || !captions.length) return [];
+    if (captionStyle !== "classic" || isSingleWord || !captions.length) return [];
     const normalized: Caption[] = captions.map((item, idx) => ({
       text: idx === 0 ? item.text.trimStart() : ` ${item.text.trim()}`,
       startMs: item.startMs,
@@ -70,11 +97,11 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
       combineTokensWithinMilliseconds: 950,
     });
     return pages;
-  }, [captions, captionStyle]);
+  }, [captions, captionStyle, isSingleWord]);
 
-  // Nyoman / Wielino 1-3 word bursts grouped by speaker & natural rhythm
+  // Word-by-word (default maxWords=1) or grouped 1-N word bursts by speaker & natural rhythm
   const styledBursts = useMemo<StyledBurst[]>(() => {
-    if (captionStyle === "classic" || !captions.length) return [];
+    if ((captionStyle === "classic" && !isSingleWord) || !captions.length) return [];
     const bursts: StyledBurst[] = [];
     let cur: CaptionItem[] = [];
     let curSpeaker = captions[0].speaker || "host";
@@ -92,6 +119,7 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
 
     for (let i = 0; i < captions.length; i++) {
       const w = captions[i];
+      if (!w.text.trim()) continue;
       const sp = w.speaker || "host";
       const prev = cur[cur.length - 1];
       const gap = prev ? w.startMs - prev.endMs : 0;
@@ -100,7 +128,7 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
       if (
         cur.length > 0 &&
         (sp !== curSpeaker ||
-          cur.length >= 3 ||
+          cur.length >= maxWords ||
           gap > 360 ||
           curTextLen + w.text.length > 18)
       ) {
@@ -108,34 +136,160 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
       }
       curSpeaker = sp;
       cur.push(w);
-      if (/[.?!]$/.test(w.text.trim())) {
+      if (maxWords === 1 || /[.?!]$/.test(w.text.trim())) {
         flush();
       }
     }
     flush();
     return bursts;
-  }, [captions, captionStyle]);
+  }, [captions, captionStyle, isSingleWord, maxWords]);
 
-  if (captionStyle !== "classic") {
+  if (suppressedByEffect) return null;
+
+  if (captionStyle !== "classic" || isSingleWord) {
     const activeBurst = styledBursts.find((b, idx) => {
-      const nextStart = styledBursts[idx + 1]?.startMs ?? b.endMs + 400;
-      const holdEnd = Math.min(nextStart, b.endMs + 320);
+      const nextStart = styledBursts[idx + 1]?.startMs ?? b.endMs + 340;
+      const holdPad = isSingleWord ? 260 : 320;
+      const holdEnd = Math.min(nextStart, b.endMs + holdPad);
       return currentMs >= b.startMs && currentMs < holdEnd;
     });
     if (!activeBurst) return null;
 
+    const isQuietSetup =
+      captionStyle === "punchline_setup" || activeBurst.speaker === "setup";
+
+    if (isQuietSetup) {
+      const phrase = activeBurst.words.map((w) => w.text.trim()).join(" ");
+      const yPct = activeCam?.captionY ?? 72;
+      return (
+        <div
+          style={{
+            position: "absolute",
+            top: `${yPct}%`,
+            left: isVertical ? 72 : 140,
+            right: isVertical ? 72 : 140,
+            transform: "translateY(-50%)",
+            display: "flex",
+            justifyContent: "center",
+            pointerEvents: "none",
+            zIndex: 25,
+          }}
+        >
+          <div
+            style={{
+              fontFamily,
+              fontWeight: 600,
+              fontSize: isVertical ? 38 : 34,
+              lineHeight: 1.24,
+              textAlign: "center",
+              color: "rgba(232, 235, 240, 0.88)",
+              textShadow: "0 2px 10px rgba(0,0,0,0.92)",
+            }}
+          >
+            {phrase}
+          </div>
+        </div>
+      );
+    }
+
+    const isSimpleClean = captionStyle === "simple_clean";
+    if (isSimpleClean) {
+      const simpleDefaults: Record<string, SpeakerStyle> = {
+        host: { fill: "#38A83B", stroke: "#FFFFFF", glow: "rgba(0,0,0,0.42)" },
+        friend: { fill: "#E64980", stroke: "#FFFFFF", glow: "rgba(0,0,0,0.42)" },
+        guest: { fill: "#E64980", stroke: "#FFFFFF", glow: "rgba(0,0,0,0.42)" },
+        chat: { fill: "#2B8A3E", stroke: "#FFFFFF", glow: "rgba(0,0,0,0.42)" },
+      };
+      const spStyle =
+        speakerStyles[activeBurst.speaker] ||
+        simpleDefaults[activeBurst.speaker] ||
+        simpleDefaults.host;
+
+      const burstStartFrame = Math.round((activeBurst.startMs / 1000) * fps);
+      const localFrame = Math.max(0, frame - burstStartFrame);
+      const enterScale = interpolate(localFrame, [0, 5], [0.86, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.spring({ damping: 15, stiffness: 300 }),
+      });
+
+      const activeMotionGag = effects.find(
+        (ef): ef is Extract<MemeEffect, { type: "motion_gag" }> =>
+          ef.type === "motion_gag" &&
+          ef.backdrop !== "none" &&
+          currentSec >= ef.at + (ef.phase2At ?? 0.6) &&
+          currentSec < ef.at + ef.duration,
+      );
+
+      let resolvedY = 69;
+      if (activeMotionGag) {
+        resolvedY = activeMotionGag.captionY ?? 69;
+      } else if (activeCam?.captionY !== undefined) {
+        resolvedY = activeCam.captionY;
+      } else if (activeCam?.mode === "gaming_split") {
+        resolvedY = 36;
+      } else if (activeCam?.mode === "split_duo") {
+        resolvedY = 50;
+      } else if (activeCam?.mode === "blur_fill") {
+        resolvedY = 71;
+      } else if (activeCam?.mode === "facecam_closeup") {
+        resolvedY = 70;
+      }
+
+      const phrase = activeBurst.words.map((w) => w.text.trim()).join(" ");
+      const strokeColor = spStyle.stroke || "#FFFFFF";
+      const fillColor = spStyle.fill || "#38A83B";
+
+      return (
+        <div
+          style={{
+            position: "absolute",
+            top: `${resolvedY}%`,
+            left: isVertical ? 58 : 120,
+            right: isVertical ? 58 : 120,
+            transform: "translateY(-50%)",
+            display: "flex",
+            justifyContent: "center",
+            pointerEvents: "none",
+            zIndex: 25,
+          }}
+        >
+          <div
+            style={{
+              fontFamily: roundedFontFamily,
+              fontWeight: 900,
+              fontSize: isVertical ? 62 : 50,
+              lineHeight: 1.12,
+              textAlign: "center",
+              letterSpacing: "-0.01em",
+              color: fillColor,
+              scale: `${enterScale}`,
+              WebkitTextStroke: isVertical
+                ? `15px ${strokeColor}`
+                : `10px ${strokeColor}`,
+              paintOrder: "stroke fill",
+              filter: "drop-shadow(0 6px 12px rgba(0,0,0,0.45))",
+            }}
+          >
+            {phrase}
+          </div>
+        </div>
+      );
+    }
+
     const burstStartFrame = Math.round((activeBurst.startMs / 1000) * fps);
     const localFrame = Math.max(0, frame - burstStartFrame);
-    const enterScale = interpolate(localFrame, [0, 5], [0.84, 1], {
+    const enterScale = interpolate(localFrame, [0, isSingleWord ? 4 : 5], [0.82, 1], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
-      easing: Easing.spring({ damping: 14, stiffness: 320 }),
+      easing: Easing.spring({ damping: 14, stiffness: 340 }),
     });
 
     const mergedStyles = { ...DEFAULT_SPEAKER_STYLES, ...speakerStyles };
     const spStyle = mergedStyles[activeBurst.speaker] || mergedStyles.host;
+    const isClassicSingle = captionStyle === "classic" && isSingleWord;
     const isWielino = captionStyle === "wielino";
-    const useItalic = spStyle.italic ?? isWielino;
+    const useItalic = isClassicSingle ? false : (spStyle.italic ?? isWielino);
     const useUpper = isWielino ? true : uppercase;
 
     // Face & focal-object clear zone placement:
@@ -158,6 +312,8 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
       resolvedY = 69;
     } else if (position === "top") {
       resolvedY = 26;
+    } else if (position === "middle") {
+      resolvedY = 50;
     } else if (position === "bottom") {
       resolvedY = 71;
     }
@@ -170,9 +326,20 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
       })
       .join(" ");
 
-    const fontSize = isVertical ? (isWielino ? 62 : 60) : 48;
+    const fontSize = isSingleWord
+      ? isVertical
+        ? 74
+        : 56
+      : isVertical
+        ? isWielino
+          ? 62
+          : 60
+        : 48;
+    const textColor = isClassicSingle
+      ? accentColor || "#FFD43B"
+      : spStyle.fill || "#FFFFFF";
     const glowShadow =
-      spStyle.glow && spStyle.glow !== "rgba(0,0,0,0.9)"
+      !isClassicSingle && spStyle.glow && spStyle.glow !== "rgba(0,0,0,0.9)"
         ? `0 0 18px ${spStyle.glow}, 0 0 36px ${spStyle.glow}, 0 6px 14px rgba(0,0,0,0.95)`
         : "0 5px 0 rgba(0,0,0,0.95), 0 8px 20px rgba(0,0,0,0.85)";
 
@@ -199,7 +366,7 @@ export const DynamicCaptions: React.FC<DynamicCaptionsProps> = ({
             lineHeight: 1.12,
             textAlign: "center",
             letterSpacing: isWielino ? "0.01em" : "-0.02em",
-            color: spStyle.fill || "#FFFFFF",
+            color: textColor,
             scale: `${enterScale}`,
             textShadow: glowShadow,
             WebkitTextStroke: isVertical

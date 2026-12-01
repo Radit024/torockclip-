@@ -36,6 +36,14 @@ export interface ClipItem {
   modified_at: string;
   title: string;
   caption: string;
+  tiktok_caption?: string;
+  instagram_caption?: string;
+  youtube_caption?: string;
+  creator_handles?: {
+    tiktok?: string;
+    instagram?: string;
+    youtube?: string;
+  };
   video_url: string;
   cover_url: string;
   cover_rel_path: string;
@@ -48,7 +56,7 @@ export interface ClipItem {
 
 export interface JobOutcome {
   platform: string;
-  state: "queued" | "processing" | "published" | "failed" | "skipped";
+  state: "queued" | "processing" | "published" | "failed" | "skipped" | "cancelled";
   post_id: string;
   post_url: string;
   error: string;
@@ -64,6 +72,8 @@ export interface PublishJob {
   video_path: string;
   video_name: string;
   cover_path: string;
+  cover_url?: string;
+  video_url?: string;
   title: string;
   caption: string;
   tiktok_caption: string;
@@ -73,7 +83,7 @@ export interface PublishJob {
   scheduled_for: string;
   request_id: string;
   media_id: string;
-  overall_state: "queued" | "processing" | "scheduled" | "published" | "failed" | "partial";
+  overall_state: "queued" | "processing" | "scheduled" | "published" | "failed" | "partial" | "cancelled";
   error_message: string;
   created_at: string;
   updated_at: string;
@@ -95,6 +105,8 @@ export interface AppSettings {
   default_timezone: string;
   monitor_interval_minutes: string;
   live_webhook_url: string;
+  discord_campaign_channel_id?: string;
+  remote_vps_url?: string;
 }
 
 export interface RecentChannelVideo {
@@ -103,6 +115,13 @@ export interface RecentChannelVideo {
   url: string;
   published_at: string;
   thumbnail_url: string;
+}
+
+export interface LinkedCampaignSummary {
+  id: string;
+  title: string;
+  status: string;
+  payout_rate: string;
 }
 
 export interface MonitoredChannel {
@@ -118,10 +137,51 @@ export interface MonitoredChannel {
   live_thumbnail: string;
   last_notified_video_id: string;
   recent_videos: RecentChannelVideo[];
+  linked_campaigns?: LinkedCampaignSummary[];
   last_checked_at: string;
   last_error: string;
   created_at: string;
   updated_at: string;
+}
+
+export type CampaignStatus = "active" | "watching" | "joined" | "closed";
+
+export interface MotionCampaign {
+  id: string;
+  title: string;
+  source_channel: string;
+  status: CampaignStatus;
+  payout_rate: string;
+  min_views: string;
+  max_payout: string;
+  budget_info: string;
+  platforms: string[];
+  requirements: string;
+  deadline: string;
+  source_url: string;
+  campaign_url: string;
+  raw_brief: string;
+  linked_channel_id: string;
+  linked_channel_name: string;
+  linked_channel_is_live: boolean;
+  external_message_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ParsedCampaignBrief {
+  title: string;
+  status: CampaignStatus;
+  payout_rate: string;
+  min_views: string;
+  max_payout: string;
+  budget_info: string;
+  platforms: string[];
+  requirements: string;
+  deadline: string;
+  source_url: string;
+  campaign_url: string;
+  raw_brief: string;
 }
 
 export interface ClipJobResultItem {
@@ -343,6 +403,21 @@ export const api = {
       `/api/clips/upload/${encodeURIComponent(filename)}`,
       { method: "DELETE" }
     ),
+  pushClipToVps: (payload: {
+    source_type: "local" | "upload";
+    rel_path: string;
+    cover_rel_path?: string;
+    title?: string;
+    caption?: string;
+    tiktok_caption?: string;
+    instagram_caption?: string;
+    youtube_caption?: string;
+    channel?: string;
+  }) =>
+    request<{ pushed: boolean; vps_url: string; remote_clip: ClipItem | null }>(
+      "/api/clips/push-to-vps",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
 
   publish: (payload: {
     account_ids: string[];
@@ -355,6 +430,7 @@ export const api = {
     caption: string;
     tiktok_caption: string;
     instagram_caption: string;
+    youtube_caption?: string;
     scheduled_for: string;
     tiktok_privacy: string;
     tiktok_allow_comment: boolean;
@@ -368,17 +444,53 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) }
     ),
 
-  listJobs: (params?: { account_id?: string; state?: string }) => {
+  listJobs: async (params?: { account_id?: string; state?: string }) => {
     const q = new URLSearchParams();
     if (params?.account_id) q.set("account_id", params.account_id);
     if (params?.state && params.state !== "all") q.set("state", params.state);
     const qs = q.toString();
-    return request<{ jobs: PublishJob[] }>(`/api/jobs${qs ? `?${qs}` : ""}`);
+    const res = await request<{ jobs: PublishJob[] }>(`/api/jobs${qs ? `?${qs}` : ""}`);
+    const resolveJob = (j: PublishJob): PublishJob => ({
+      ...j,
+      cover_url: j.cover_url ? apiUrl(j.cover_url) : "",
+      video_url: j.video_url ? apiUrl(j.video_url) : "",
+    });
+    return { jobs: res.jobs.map(resolveJob) };
   },
-  refreshJob: (id: string) =>
-    request<{ job: PublishJob }>(`/api/jobs/${id}/refresh`, { method: "POST" }),
-  retryJob: (id: string) =>
-    request<{ job: PublishJob }>(`/api/jobs/${id}/retry`, { method: "POST" }),
+  refreshJob: async (id: string) => {
+    const res = await request<{ job: PublishJob }>(`/api/jobs/${id}/refresh`, { method: "POST" });
+    return {
+      job: {
+        ...res.job,
+        cover_url: res.job.cover_url ? apiUrl(res.job.cover_url) : "",
+        video_url: res.job.video_url ? apiUrl(res.job.video_url) : "",
+      },
+    };
+  },
+  retryJob: async (id: string) => {
+    const res = await request<{ job: PublishJob }>(`/api/jobs/${id}/retry`, { method: "POST" });
+    return {
+      job: {
+        ...res.job,
+        cover_url: res.job.cover_url ? apiUrl(res.job.cover_url) : "",
+        video_url: res.job.video_url ? apiUrl(res.job.video_url) : "",
+      },
+    };
+  },
+  cancelJob: async (id: string) => {
+    const res = await request<{ job: PublishJob; cancelled: boolean; already_missing?: boolean }>(
+      `/api/jobs/${id}/cancel`,
+      { method: "POST" }
+    );
+    return {
+      ...res,
+      job: {
+        ...res.job,
+        cover_url: res.job.cover_url ? apiUrl(res.job.cover_url) : "",
+        video_url: res.job.video_url ? apiUrl(res.job.video_url) : "",
+      },
+    };
+  },
   deleteJob: (id: string) =>
     request<{ deleted: boolean }>(`/api/jobs/${id}`, { method: "DELETE" }),
 
@@ -387,12 +499,39 @@ export const api = {
       settings: AppSettings;
       password_protected: boolean;
       worker_token_configured: boolean;
+      discord_bot_token_configured: boolean;
+      discord_bot_token_masked: string;
+      discord_sync_ready: boolean;
+      db_engine: "supabase_postgres" | "sqlite";
+      supabase_connected: boolean;
+      remote_vps_url: string;
+      remote_vps_token_configured: boolean;
+      remote_vps_token_masked: string;
+      vps_push_ready: boolean;
       workers: WorkerStatus[];
       projects_dir: string;
       local_projects_available: boolean;
     }>("/api/settings"),
-  saveSettings: (payload: Partial<AppSettings>) =>
-    request<{ settings: AppSettings }>("/api/settings", {
+  saveSettings: (
+    payload: Partial<AppSettings> & {
+      discord_bot_token?: string;
+      clear_discord_bot_token?: boolean;
+      remote_vps_token?: string;
+      clear_remote_vps_token?: boolean;
+    }
+  ) =>
+    request<{
+      settings: AppSettings;
+      discord_bot_token_configured?: boolean;
+      discord_bot_token_masked?: string;
+      discord_sync_ready?: boolean;
+      db_engine?: "supabase_postgres" | "sqlite";
+      supabase_connected?: boolean;
+      remote_vps_url?: string;
+      remote_vps_token_configured?: boolean;
+      remote_vps_token_masked?: string;
+      vps_push_ready?: boolean;
+    }>("/api/settings", {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
@@ -417,5 +556,94 @@ export const api = {
   deleteMonitoredChannel: (id: string) =>
     request<{ deleted: boolean }>(`/api/monitor/channels/${id}`, {
       method: "DELETE",
+    }),
+
+  listCampaigns: (status?: string) => {
+    const qs = status && status !== "all" ? `?status=${encodeURIComponent(status)}` : "";
+    return request<{
+      campaigns: MotionCampaign[];
+      discord_sync_configured: boolean;
+      discord_channel_id: string;
+    }>(`/api/campaigns${qs}`);
+  },
+  parseCampaignBrief: (raw_brief: string) =>
+    request<{ parsed: ParsedCampaignBrief }>("/api/campaigns/parse", {
+      method: "POST",
+      body: JSON.stringify({ raw_brief }),
+    }),
+  createCampaign: (payload: {
+    title: string;
+    source_channel?: string;
+    status?: CampaignStatus;
+    payout_rate?: string;
+    min_views?: string;
+    max_payout?: string;
+    budget_info?: string;
+    platforms?: string[];
+    requirements?: string;
+    deadline?: string;
+    source_url?: string;
+    campaign_url?: string;
+    raw_brief?: string;
+    auto_monitor_youtube?: boolean;
+  }) =>
+    request<{
+      campaign: MotionCampaign;
+      linked_channel: MonitoredChannel | null;
+      link_warning: string;
+    }>("/api/campaigns", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateCampaign: (
+    id: string,
+    payload: Partial<{
+      title: string;
+      status: CampaignStatus;
+      payout_rate: string;
+      min_views: string;
+      max_payout: string;
+      budget_info: string;
+      platforms: string[];
+      requirements: string;
+      deadline: string;
+      source_url: string;
+      campaign_url: string;
+    }>
+  ) =>
+    request<{ campaign: MotionCampaign }>(`/api/campaigns/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteCampaign: (id: string) =>
+    request<{ deleted: boolean }>(`/api/campaigns/${id}`, {
+      method: "DELETE",
+    }),
+  linkCampaignYouTube: (id: string, youtube_url?: string) =>
+    request<{ campaign: MotionCampaign; channel: MonitoredChannel }>(
+      `/api/campaigns/${id}/link-youtube`,
+      {
+        method: "POST",
+        body: JSON.stringify({ youtube_url: youtube_url || "" }),
+      }
+    ),
+  syncDiscordCampaigns: () =>
+    request<{
+      campaigns: MotionCampaign[];
+      added_count: number;
+      scanned_count: number;
+    }>("/api/campaigns/sync-discord", {
+      method: "POST",
+    }),
+  createClipJob: (payload: {
+    youtube_url: string;
+    title?: string;
+    source_mode?: "video" | "live";
+    clip_style?: "clean" | "meme";
+    notes?: string;
+  }) =>
+    request<{ job: ClipJob }>("/api/clip-jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 };

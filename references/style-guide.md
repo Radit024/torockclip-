@@ -97,8 +97,10 @@ Saat Antigravity memilih segmen dari VOD/livestream (`work/transcript.txt` + `wo
 3. **Tengah Klip (Eskalasi Bertahap / "Rule of 3"):**
    - Setiap 10–15 detik hadirkan twist/bukti baru (di video Tanboy Kun: kode morse kedipan → sumpit → "the best = the beast" → "go-kill" → reverse psychology).
    - Buang bagian VOD yang hanya mengulang atau diam dengan **jump-cut agresif**.
-4. **3 – 6 Detik Terakhir (Payoff / Callback / Cliffhanger):**
-   - Tutup di puncak tawa, kesimpulan absurd, atau micro-gag penutup (`"Ini gak ada yang sadar kah?"`, bangun dari microsleep, atau meme penutup 1 detik). Potong keras (**hard cut**), jangan fade-out lambat.
+4. **3 – 6 Detik Terakhir (Payoff / Penyelesaian Tuntas, Anti Menggantung):**
+   - Tutup di puncak tawa yang selesai, hasil aksi game yang jelas (menang/kalah/blunder/jumpscare), jawaban atas pertanyaan awal, atau micro-gag penutup yang tuntas (`"Ini gak ada yang sadar kah?"`, bangun dari microsleep, atau meme penutup 1 detik).
+   - **Dilarang memotong menggantung atau di tengah kalimat:** pastikan ucapan terakhir dan reaksi puncak sudah selesai utuh (beri ruang `0.5–1.2 dtk`), lalu potong bersih (**hard cut**) tanpa fade-out lambat.
+   - **Wajib Konteks Utuh:** jangan pernah memulai klip tanpa memperlihatkan pemicunya sehingga penonton yang tidak menonton VOD tetap langsung paham dari awal sampai akhir.
 
 ---
 

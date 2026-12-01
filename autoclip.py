@@ -28,7 +28,10 @@ from typing import Any
 
 
 def _register_cuda_dlls() -> None:
-    """Register pip-installed NVIDIA cuBLAS / NVRTC DLL dirs on Windows so CTranslate2 uses CUDA."""
+    """Register pip-installed NVIDIA cuBLAS / NVRTC DLL dirs on Windows and redirect HF cache to D:."""
+    hf_cache = Path(__file__).resolve().parent / ".cache" / "huggingface"
+    if not os.environ.get("HF_HOME") and hf_cache.exists():
+        os.environ["HF_HOME"] = str(hf_cache)
     if sys.platform != "win32":
         return
     venv_site = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
@@ -475,9 +478,10 @@ def _build_ass_subtitles(
     play_h: int,
 ) -> str:
     font = style.get("font", "Arial Black")
-    font_size = int(style.get("font_size", 68 if play_h > play_w else 48))
+    words_per_line = max(1, int(style.get("words_per_line", 1)))
+    default_font_size = (76 if words_per_line == 1 else 68) if play_h > play_w else (56 if words_per_line == 1 else 48)
+    font_size = int(style.get("font_size", default_font_size))
     accent_bgr = _hex_to_ass_bgr(style.get("accent", "#FFD43B"))
-    words_per_line = int(style.get("words_per_line", 3))
     uppercase = bool(style.get("uppercase", True))
     position = style.get("position", "bottom")
 
@@ -512,8 +516,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 1,{_ass_time(0.0)},{_ass_time(hook_dur)},Hook,,0,0,0,,{_escape_ass_text(hook.strip())}"
         )
 
-    clip_words = [w for w in words if w["end"] > start and w["start"] < end]
-    # Group into small readable chunks (e.g. 3 words)
+    clip_words = [w for w in words if w["end"] > start and w["start"] < end and str(w.get("w", "")).strip()]
+    if words_per_line == 1:
+        # Word-by-word pop-in (1 kata per tampil, tahan halus sampai kata berikutnya agar tidak berkedip)
+        for idx, active in enumerate(clip_words):
+            ev_start = max(0.0, active["start"] - start)
+            active_end = active["end"] - start
+            next_start = (clip_words[idx + 1]["start"] - start) if idx + 1 < len(clip_words) else (active_end + 0.25)
+            ev_end = min(end - start, max(ev_start + 0.08, min(next_start, active_end + 0.25)))
+            txt = active["w"].strip().upper() if uppercase else active["w"].strip()
+            txt = _escape_ass_text(txt)
+            pop_tag = r"{\c" + accent_bgr + r"\fscx86\fscy86\t(0,85,\fscx104\fscy104)\t(85,145,\fscx100\fscy100)}"
+            lines.append(
+                f"Dialogue: 0,{_ass_time(ev_start)},{_ass_time(ev_end)},Cap,,0,0,0,,{pop_tag}{txt}"
+            )
+        return header + "\n".join(lines) + "\n"
+
+    # Group into small readable chunks (e.g. 2-3 words when words_per_line > 1)
     chunks: list[list[dict[str, Any]]] = []
     cur: list[dict[str, Any]] = []
     for w in clip_words:
@@ -543,6 +562,76 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
 
     return header + "\n".join(lines) + "\n"
+
+
+DEFAULT_WATERMARK_PATH = (
+    Path(__file__).resolve().parent
+    / "remotion-studio"
+    / "public"
+    / "assets"
+    / "branding"
+    / "watermark_color.png"
+)
+
+
+def _build_watermark_overlay(
+    play_w: int,
+    play_h: int,
+    wm_mode: str,
+    wm_opacity: float,
+    wm_size: int,
+    wm_interval: float,
+    seed: str,
+) -> str:
+    """Build FFmpeg filter_complex segment attaching input [1:v] watermark onto [vbase] -> [vout]."""
+    is_horiz = play_w > play_h
+    wm_h = int(round(wm_size * 0.8)) if is_horiz else int(wm_size)
+    op = max(0.05, min(0.9, float(wm_opacity)))
+
+    if wm_mode == "corner_tl":
+        x_expr = "64" if is_horiz else "56"
+        y_expr = "56" if is_horiz else "195"
+        wm_chain = f"[1:v]scale=-1:{wm_h},format=rgba,colorchannelmixer=aa={op:.2f}[wm]"
+        return f"{wm_chain};[vbase][wm]overlay=x={x_expr}:y={y_expr}:shortest=1[vout]"
+
+    if wm_mode == "corner_tr":
+        x_expr = f"W-w-{'64' if is_horiz else '56'}"
+        y_expr = "56" if is_horiz else "195"
+        wm_chain = f"[1:v]scale=-1:{wm_h},format=rgba,colorchannelmixer=aa={op:.2f}[wm]"
+        return f"{wm_chain};[vbase][wm]overlay=x={x_expr}:y={y_expr}:shortest=1[vout]"
+
+    # Default: anti_reupload (periodic waypoint cycling + smooth fade-in/out + gentle float)
+    waypoints = (
+        [(64, 56), (1340, 145), (64, 890), (1710, 56), (520, 155)]
+        if is_horiz
+        else [(56, 195), (690, 345), (56, 1150), (255, 325), (875, 195), (645, 1210)]
+    )
+    n = len(waypoints)
+    interval = max(4.0, float(wm_interval))
+    fade_d = min(0.65, interval * 0.18)
+    fps = 30
+    loop_frames = max(1, int(round(interval * fps)))
+    offset = sum(ord(ch) for ch in seed) % n if seed else 0
+
+    slot_expr = f"mod(floor(t/{interval:.2f})+{offset},{n})"
+
+    def _nested_if(values: list[int]) -> str:
+        expr = str(values[-1])
+        for i in range(n - 2, -1, -1):
+            expr = f"if(eq({slot_expr},{i}),{values[i]},{expr})"
+        return expr
+
+    x_expr = _nested_if([p[0] for p in waypoints])
+    y_expr = f"({_nested_if([p[1] for p in waypoints])})+4*sin(t*1.15)"
+
+    wm_chain = (
+        f"[1:v]scale=-1:{wm_h},format=rgba,colorchannelmixer=aa={op:.2f},"
+        f"loop=loop={loop_frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
+        f"fade=t=in:st=0:d={fade_d:.2f}:alpha=1,"
+        f"fade=t=out:st={interval - fade_d:.2f}:d={fade_d:.2f}:alpha=1,"
+        f"loop=loop=-1:size={loop_frames}:start=0,setpts=N/({fps}*TB)[wm]"
+    )
+    return f"{wm_chain};[vbase][wm]overlay=x='{x_expr}':y='{y_expr}':shortest=1[vout]"
 
 
 def _has_nvenc() -> bool:
@@ -605,16 +694,29 @@ def cmd_cut(args: argparse.Namespace) -> None:
 
             ass_filter = f",ass='{_escape_ffmpeg_filter_path(ass_path)}'" if has_subs else ""
 
+            wm_mode = (
+                "off"
+                if getattr(args, "no_watermark", False)
+                else str(clip.get("watermark_mode", style.get("watermark_mode", "off")))
+            )
+            wm_path_raw = clip.get("watermark_image", style.get("watermark_image", ""))
+            if wm_path_raw:
+                wm_path = Path(wm_path_raw)
+                if not wm_path.is_absolute():
+                    cand = Path(__file__).resolve().parent / "remotion-studio" / "public" / wm_path_raw
+                    wm_path = cand if cand.is_file() else (cfg_path.parent / wm_path_raw).resolve()
+            else:
+                wm_path = DEFAULT_WATERMARK_PATH
+            use_wm = wm_mode != "off" and wm_path.is_file()
+
             if reframe == "horizontal":
-                vf = f"scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1{ass_filter}"
-                filter_args = ["-vf", vf]
+                base_fc = f"[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1{ass_filter}[vbase]"
             elif reframe == "fit":
-                fc = (
-                    f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg];"
+                base_fc = (
+                    f"[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=6:2,scale=1080:1920:flags=bilinear[bg];"
                     f"[0:v]scale=1080:-2:force_original_aspect_ratio=decrease[fg];"
-                    f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1{ass_filter}[vout]"
+                    f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1{ass_filter}[vbase]"
                 )
-                filter_args = ["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?"]
             elif reframe == "stack" and clip.get("facecam"):
                 cam = clip["facecam"]
                 game = clip.get("game")
@@ -623,8 +725,7 @@ def cmd_cut(args: argparse.Namespace) -> None:
                     game_crop = f"crop={game['w']}:{game['h']}:{game['x']}:{game['y']},scale=1080:1160:force_original_aspect_ratio=increase,crop=1080:1160"
                 else:
                     game_crop = "scale=1080:1160:force_original_aspect_ratio=increase,crop=1080:1160"
-                fc = f"[0:v]{cam_crop}[top];[0:v]{game_crop}[bot];[top][bot]vstack=inputs=2,setsar=1{ass_filter}[vout]"
-                filter_args = ["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?"]
+                base_fc = f"[0:v]{cam_crop}[top];[0:v]{game_crop}[bot];[top][bot]vstack=inputs=2,setsar=1{ass_filter}[vbase]"
             else:
                 # auto (face focus) or center crop to 9:16
                 if "focus_x" in clip:
@@ -637,13 +738,35 @@ def cmd_cut(args: argparse.Namespace) -> None:
                 crop_w -= crop_w % 2
                 crop_x = int(round(focus_x * src_w - crop_w / 2.0))
                 crop_x = max(0, min(src_w - crop_w, crop_x))
-                vf = f"crop={crop_w}:{src_h}:{crop_x}:0,scale=1080:1920,setsar=1{ass_filter}"
-                filter_args = ["-vf", vf]
+                base_fc = f"[0:v]crop={crop_w}:{src_h}:{crop_x}:0,scale=1080:1920,setsar=1{ass_filter}[vbase]"
+
+            extra_inputs: list[str] = []
+            if use_wm:
+                extra_inputs = (
+                    ["-i", str(wm_path)]
+                    if wm_mode == "anti_reupload"
+                    else ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(wm_path)]
+                )
+                wm_fc = _build_watermark_overlay(
+                    play_w=play_w,
+                    play_h=play_h,
+                    wm_mode=wm_mode,
+                    wm_opacity=float(clip.get("watermark_opacity", style.get("watermark_opacity", 0.38))),
+                    wm_size=int(clip.get("watermark_size", style.get("watermark_size", 116))),
+                    wm_interval=float(
+                        clip.get("watermark_interval_seconds", style.get("watermark_interval_seconds", 13.0))
+                    ),
+                    seed=title,
+                )
+                fc = f"{base_fc};{wm_fc}"
+                filter_args = ["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?"]
+            else:
+                filter_args = ["-filter_complex", base_fc, "-map", "[vbase]", "-map", "0:a?"]
 
             if encoder == "nvenc":
-                vcodec_args = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "20", "-pix_fmt", "yuv420p"]
+                vcodec_args = ["-c:v", "h264_nvenc", "-preset", "p2", "-cq", "20", "-pix_fmt", "yuv420p"]
             else:
-                vcodec_args = ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p"]
+                vcodec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
 
             cmd = [
                 ffmpeg,
@@ -656,6 +779,7 @@ def cmd_cut(args: argparse.Namespace) -> None:
                 f"{dur:.3f}",
                 "-i",
                 str(video_path),
+                *extra_inputs,
                 *filter_args,
                 *vcodec_args,
                 "-c:a",
@@ -829,6 +953,7 @@ def main() -> None:
     p_cut.add_argument("--transcript", help="Path work/transcript.json untuk caption per kata")
     p_cut.add_argument("--out", required=True, help="Folder output clips/")
     p_cut.add_argument("--encoder", choices=["auto", "nvenc", "cpu"], default="auto")
+    p_cut.add_argument("--no-watermark", action="store_true", help="Matikan watermark maskot anti-reupload")
     p_cut.set_defaults(func=cmd_cut)
 
     p_sc = sub.add_parser("scan-chat", help="Pindai file live_chat.json untuk menemukan momen paling ramai")

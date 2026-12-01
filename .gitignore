@@ -1,5 +1,6 @@
 # Python & virtual environments
 .venv/
+.cache/
 __pycache__/
 *.pyc
 *.pyo
@@ -22,19 +23,31 @@ remotion-studio/build/
 
 # Heavy local media projects & third-party cloned repositories
 projects/
+exports/
+lemo-opuscar/
+tools/
 Asset Edit/
 clips-studio/
 ai-clipping-skill/
+campaigns/*/assets/
+campaigns/*/guide/
+campaigns/*/raw_cache/
 remotion-studio/public/clips/
+remotion-studio/public/assets/staged/
 remotion-studio/public/assets/**/*.mp4
 remotion-studio/public/assets/**/*.mp3
 remotion-studio/public/assets/**/*.wav
 remotion-studio/public/assets/**/*.gif
 remotion-studio/public/assets/**/*.jpg
+remotion-studio/public/assets/**/*.jpeg
 remotion-studio/public/assets/**/*.png
+remotion-studio/public/assets/**/*.webp
+remotion-studio/public/assets/**/*.webm
 references/tiktok-style/*.mp4
 references/tiktok-style/*.jpg
 references/tiktok-style/*.png
+references/simple-clip-ref/
+*.tsbuildinfo
 
 # OS & editor junk
 .DS_Store
